@@ -1,0 +1,273 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  APP_VERSION,
+  finalizeActivity,
+  inferActivityDefaults,
+  inferFestivalName,
+  loadPresets,
+  nextActivityNumber,
+  sanitizeTitle,
+  sha256File,
+  validateStageManifest,
+  writeJsonAtomic,
+} from '../src/lib.mjs';
+import { captureArticle, isPlatformActivityLink } from '../src/collector.mjs';
+import { chooseExplicitActivityDate, extractExplicitSolarDates } from '../src/image-date-reader.mjs';
+import { buildExistingActivityEditForm, normalizePlatformName, parseActivityRows, parseConfiguredSupports, parseSupportCatalog, validatePublishInput } from '../src/platform-publisher.mjs';
+import { publishToPlatform } from '../src/platform-publisher.mjs';
+
+const require = createRequire(import.meta.url);
+const sharp = require('sharp');
+
+const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prayer-activity-test-'));
+try {
+  assert.equal(APP_VERSION, '1.3.6');
+  assert.equal(isPlatformActivityLink('https://www.stqifu.com/activity?type=currency&activityId=1097'), true);
+  assert.equal(isPlatformActivityLink('http://stqifu.com/activity/1097'), true);
+  assert.equal(isPlatformActivityLink('https://admin.stqifu.com/activity/list/currency'), true);
+  assert.equal(isPlatformActivityLink('https://mp.weixin.qq.com/s/abc'), false);
+  assert.equal(isPlatformActivityLink('https://www.stqifu.com/notice/1'), false);
+  const presets = loadPresets(appRoot);
+  assert.deepEqual(presets.small.offerings, ['莲花祈福灯', '供水养净', '长生禄位', '莲花灯7盏']);
+  assert.deepEqual(presets.large.offerings, ['莲花祈福灯', '供水养净', '长生禄位', '莲花灯7盏', '莲花灯49盏', '莲花灯108盏']);
+  assert.equal(inferFestivalName('【丙午年七月十四】恭迎龙树菩萨圣诞!'), '龙树菩萨圣诞');
+  assert.deepEqual(inferActivityDefaults({
+    title: '【丙午年七月十四】恭迎龙树菩萨圣诞!',
+    publishTime: '2026年8月21日 13:25',
+    now: new Date('2026-08-21T13:25:00+08:00'),
+  }), {
+    eventDate: '2026-08-26', eventDateSource: 'title-lunar-date', eventDateText: '七月十四',
+    imageDateEvidence: null,
+    showDate: '2026-08-26', startTime: '2026-08-21 00:00:00', endTime: '2026-08-26 10:00:00',
+    appointTime: '2026-08-26', paiweiStartTime: '2026-08-26 00:00:00', feastDay: '龙树菩萨圣诞',
+  });
+  assert.deepEqual(extractExplicitSolarDates('龙树菩萨圣诞日 2026 年 9 月 5 日 星期六'), [
+    { eventDate: '2026-09-05', matchedText: '2026年9月5日' },
+  ]);
+  const imageDateEvidence = chooseExplicitActivityDate([
+    { text: '黄帝纪元4723年 龙树菩萨圣诞日 2026 年 9 月 5 日 星期六', sourceFile: 'body-001.png', order: 0 },
+  ]);
+  assert.equal(imageDateEvidence.eventDate, '2026-09-05');
+  assert.deepEqual(inferActivityDefaults({
+    title: '【丙午年七月十四】恭迎龙树菩萨圣诞!',
+    publishTime: '2026年8月21日 13:25',
+    now: new Date('2026-08-21T13:25:00+08:00'),
+    imageDateEvidence,
+  }), {
+    eventDate: '2026-09-05', eventDateSource: 'image-explicit-solar-date', eventDateText: '2026年9月5日',
+    imageDateEvidence,
+    showDate: '2026-09-05', startTime: '2026-08-21 00:00:00', endTime: '2026-09-05 10:00:00',
+    appointTime: '2026-09-05', paiweiStartTime: '2026-09-05 00:00:00', feastDay: '龙树菩萨圣诞',
+  });
+  const runnerSource = fs.readFileSync(path.join(appRoot, 'src', 'runner.mjs'), 'utf8');
+  assert.match(runnerSource, /\.then\(\(\) => process\.exit\(0\)\)/);
+  assert.doesNotMatch(runnerSource, /stageDir: result\.stageDir, manifest: result\.manifest/);
+  const fixtureCover = await sharp({ create: { width: 1080, height: 582, channels: 3, background: '#b51f33' } }).jpeg().toBuffer();
+  const fixtureBody = await sharp({ create: { width: 1080, height: 1920, channels: 3, background: '#efdcb0' } }).jpeg().toBuffer();
+  const fixtureGif = await sharp({ create: { width: 800, height: 1200, channels: 3, background: '#d3aa55' } }).gif().toBuffer();
+  const server = http.createServer((request, response) => {
+    if (request.url === '/cover.jpg') { response.writeHead(200, { 'Content-Type': 'image/jpeg' }); response.end(fixtureCover); return; }
+    if (request.url === '/body.jpg') { response.writeHead(200, { 'Content-Type': 'image/jpeg' }); response.end(fixtureBody); return; }
+    if (request.url === '/body.gif') { response.writeHead(200, { 'Content-Type': 'image/gif' }); response.end(fixtureGif); return; }
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html><head><title>后备标题</title><meta property="og:title" content="公众号测试活动"><meta property="og:description" content="测试摘要"><meta property="og:image" content="/cover.jpg"></head><body><h1 id="activity-name">公众号测试活动</h1><span id="publish_time">2026-08-21</span><div id="js_content"><img data-src="/body.jpg"><a href="https://www.stqifu.com/activity?activityId=1097"><img data-src="/body.jpg"></a><img data-src="/body.gif"><a data-link="https://stqifu.com/activity?activityId=1098"><img data-src="/body.gif"></a></div></body></html>`);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    const captureLogs = [];
+    const captured = await captureArticle({ url: `http://127.0.0.1:${address.port}/article`, stateRoot: path.join(temp, 'capture-state'), headless: true, log: (line) => captureLogs.push(line) });
+    assert.equal(captured.manifest.source.title, '公众号测试活动');
+    assert.equal(captured.manifest.source.summary, '测试摘要');
+    assert.equal(captured.manifest.source.publishTime, '2026-08-21');
+    assert.equal(captured.manifest.assets.body.length, 2);
+    assert.equal(captured.manifest.source.exclusions.platformActivityLinkedImages.length, 2);
+    assert.match(captureLogs.join('\n'), /跳过 2 张/);
+    assert.equal(captured.manifest.assets.body[1].format, 'gif');
+    assert.equal(captured.manifest.checks.complete, true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  const activityRoot = path.join(temp, '@活动');
+  const stageDir = path.join(temp, 'stage');
+  fs.mkdirSync(path.join(activityRoot, '31-旧活动'), { recursive: true });
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  await sharp({ create: { width: 1080, height: 582, channels: 3, background: '#b51f33' } }).jpeg({ quality: 88 }).toFile(path.join(stageDir, 'cover-source.jpg'));
+  await sharp({ create: { width: 1080, height: 1920, channels: 3, background: '#efdcb0' } }).jpeg({ quality: 88 }).toFile(path.join(stageDir, 'body-001.jpg'));
+  fs.copyFileSync(path.join(stageDir, 'body-001.jpg'), path.join(stageDir, 'body-002.jpg'));
+  const makeAsset = async (file, sourceUrl) => {
+    const meta = await sharp(path.join(stageDir, file)).metadata();
+    return { stageFile: file, sourceUrl, contentType: 'image/jpeg', format: meta.format, width: meta.width, height: meta.height, pages: 1, bytes: fs.statSync(path.join(stageDir, file)).size, sha256: sha256File(path.join(stageDir, file)) };
+  };
+  const stage = {
+    schemaVersion: 1,
+    assistantVersion: APP_VERSION,
+    capturedAt: new Date().toISOString(),
+    source: { url: 'https://mp.weixin.qq.com/s/test-fixture', title: '测试：活动 / 标题', summary: '摘要', publishTime: '2026-08-21' },
+    assets: {
+      cover: await makeAsset('cover-source.jpg', 'https://img.test/cover'),
+      body: [await makeAsset('body-001.jpg', 'https://img.test/1'), await makeAsset('body-002.jpg', 'https://img.test/2')],
+    },
+  };
+  stage.checks = validateStageManifest(stage, stageDir);
+  assert.equal(stage.checks.complete, true);
+  assert.equal(stage.checks.duplicateGroups.length, 1);
+  writeJsonAtomic(path.join(stageDir, 'stage-manifest.json'), stage);
+
+  assert.equal(nextActivityNumber(activityRoot), 32);
+  assert.equal(sanitizeTitle('测试：活动 / 标题'), '测试：活动 标题');
+  const result = finalizeActivity({ appRoot, stageDir, activityRoot, activityType: 'large', title: stage.source.title, summary: stage.source.summary, publishTime: stage.source.publishTime });
+  assert.equal(result.alreadyExists, false);
+  assert.equal(path.basename(result.folder), '32-测试：活动 标题');
+  assert.equal(fs.existsSync(path.join(result.folder, 'cover.jpg')), true);
+  assert.equal(fs.existsSync(path.join(result.folder, '01.jpg')), true);
+  assert.equal(fs.existsSync(path.join(result.folder, '02.jpg')), true);
+  assert.equal(fs.existsSync(path.join(result.folder, 'activity-manifest.json')), true);
+  assert.equal(fs.existsSync(path.join(result.folder, '活动信息.txt')), true);
+  assert.equal(result.manifest.assets.main.file, '01.jpg');
+  assert.equal(result.manifest.offerings.includes('莲花灯108盏'), true);
+  assert.equal(result.manifest.checks.duplicateGroups.length, 1);
+  assert.equal(validatePublishInput(result.folder, {
+    showDate: '2026-08-23', startTime: '2026-08-21 00:00:00',
+    endTime: '2026-08-23 10:00:00', appointTime: '2026-08-23',
+  }).manifest.source.title, result.manifest.source.title);
+
+  const activityHtml = `<table><tr><td>901</td><td>9999</td><td>公众号测试活动</td><td>2026-08-21</td><td>2026-09-01</td><td>已下线</td></tr></table>`;
+  assert.deepEqual(parseActivityRows(activityHtml), [{ id: 901, sort: '9999', name: '公众号测试活动', state: '已下线' }]);
+  const catalogHtml = `<table><tr><td thumb="a.jpg" price="3" remark="灯" name="吉祥祈福灯">59</td><td>吉祥祈福灯</td></tr></table>`;
+  assert.deepEqual(parseSupportCatalog(catalogHtml)[0], { id: 59, name: '吉祥祈福灯', price: '3', thumb: 'a.jpg', remark: '灯' });
+  assert.equal(normalizePlatformName('供水\u00ad养净'), '供水养净');
+  assert.equal(normalizePlatformName(' 供水\u200b养净 '), '供水养净');
+  const configuredHtml = `<table><tr><td>77</td><td>1</td><td>59</td><td>吉祥祈福灯</td><td>3</td><td>3</td><td>已上线</td></tr></table>`;
+  assert.equal(parseConfiguredSupports(configuredHtml)[0].name, '吉祥祈福灯');
+  const editFormFixture = `<form><input id="id" value="1097"><input id="noticeShowTime" value=""><input id="code" value=""><input id="typeLabel" value="祈福"><input id="name" value="测试活动"><input id="shortTitle" value="测试活动"><input id="printTitle" value="测试活动"><textarea id="remark">摘要</textarea><select id="templeId"><option value="8">五台山</option></select><input id="bannerPic" value="https://img.fixture/cover.jpg"><input id="showTime" value="2026-08-23"><input id="feastDay" value="测试节日"><input id="startTime" value="2026-08-21 00:00:00"><input id="endTime" value="2026-08-23 10:00:00"><select id="timeType"><option value="appoint">指定</option></select><textarea id="appointTime">2026-08-23</textarea><input type="checkbox" id="isLockBlessingPray" value="01"><input id="blessingPray" value=""><input type="checkbox" id="isLockBlessingContent" value="01"><input id="blessingContent" value=""><input type="checkbox" id="paiweiSet" value="01" checked><input id="paiweiStartTime" value="2026-08-23 00:00:00"><textarea id="content"><p>详情</p></textarea></form>`;
+  const parsedEdit = buildExistingActivityEditForm(editFormFixture, '60');
+  assert.equal(parsedEdit.sort, '60');
+  assert.equal(parsedEdit.name, '测试活动');
+  assert.equal(parsedEdit.remark, '摘要');
+  assert.equal(parsedEdit.content, '<p>详情</p>');
+  assert.equal(parsedEdit.paiweiSet, '01');
+  assert.equal(parsedEdit.isLockBlessingPray, '00');
+
+  const platform = { created: false, published: false, uploads: [], supports: [], createCalls: 0, editCalls: 0, createParams: null, activitySort: null };
+  const supportCatalog = result.manifest.offerings.map((name, index) => ({ id: 100 + index, name: name === '供水养净' ? '供水\u00ad养净' : name, price: String(index + 1) }));
+  const readBody = (request) => new Promise((resolve) => {
+    const chunks = [];
+    request.on('data', (chunk) => chunks.push(chunk));
+    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  });
+  const fixtureServer = http.createServer(async (request, response) => {
+    const requestUrl = new URL(request.url, 'http://127.0.0.1');
+    const sendHtml = (html) => { response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); response.end(html); };
+    const sendJson = (value) => { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(value)); };
+    if (requestUrl.pathname === '/pic/upload' && request.method === 'POST') {
+      await readBody(request); const url = `https://img.fixture/${platform.uploads.length + 1}.jpg`; platform.uploads.push(url); sendJson({ error: 0, url }); return;
+    }
+    if (requestUrl.pathname === '/activity/add/currency') {
+      sendHtml(`<form id="form"><input id="typeLabel" value="圣堂祈福"><select id="templeId"><option value="8">圣堂</option></select><script>$.post('activity/saveActivity/currency')</script></form>`); return;
+    }
+    if (requestUrl.pathname === '/activity/saveActivity/currency' && request.method === 'POST') {
+      const params = new URLSearchParams(await readBody(request));
+      if (params.get('method') === 'edit') { platform.editCalls += 1; platform.activitySort = params.get('sort'); }
+      else { platform.created = true; platform.createCalls += 1; platform.createParams = params; platform.activitySort = params.get('sort'); }
+      sendJson({ result: { state: 1 } }); return;
+    }
+    if (requestUrl.pathname === '/activity/list/currency') {
+      const row = platform.created ? `<tr><td>901</td><td>${platform.activitySort}</td><td>${result.manifest.source.title}</td><td>开始</td><td>结束</td><td>${platform.published ? '进行中' : '已下线'}</td></tr>` : '';
+      sendHtml(`<html><body><table>${row}</table><script>var url = 'https://h5.fixture'+"/activity?type=currency";</script></body></html>`); return;
+    }
+    if (requestUrl.pathname === '/activity/edit') {
+      sendHtml(`<form><input id="id" value="901"><input id="noticeShowTime" value=""><input id="code" value=""><input id="typeLabel" value="圣堂祈福"><input id="name" value="${result.manifest.source.title}"><input id="shortTitle" value="${result.manifest.source.title}"><input id="printTitle" value="${result.manifest.source.title}"><textarea id="remark">${result.manifest.source.summary}</textarea><select id="templeId"><option value="8">圣堂</option></select><input id="bannerPic" value="${platform.uploads[0] || ''}"><input id="showTime" value="2026-08-23"><input id="feastDay" value="测试节日"><input id="startTime" value="2026-08-21 00:00:00"><input id="endTime" value="2026-08-23 10:00:00"><select id="timeType"><option value="appoint">指定</option></select><textarea id="appointTime">2026-08-23</textarea><input type="checkbox" id="isLockBlessingPray" value="01"><input id="blessingPray" value=""><input type="checkbox" id="isLockBlessingContent" value="01"><input id="blessingContent" value=""><input type="checkbox" id="paiweiSet" value="01" checked><input id="paiweiStartTime" value="2026-08-23 00:00:00"><textarea id="content"><p>详情</p></textarea></form>`); return;
+    }
+    if (requestUrl.pathname === '/activity/support/add') { sendHtml('<input id="ruleTypeId" value="7001">'); return; }
+    if (requestUrl.pathname === '/activity/support/edit') {
+      const index = Number(requestUrl.searchParams.get('id')) - 800;
+      const item = platform.supports[index];
+      sendHtml(item ? `<input id="ruleTypeId" value="7001"><input id="supportId" value="${item.id}"><input id="activityPrice" value="${item.price}"><input id="startNum" value="0"><input id="minNum" value="1"><input type="radio" name="isChangeNum" value="00" checked>` : '<html></html>'); return;
+    }
+    if (requestUrl.pathname === '/support') {
+      sendHtml(`<table>${supportCatalog.map((item) => `<tr><td thumb="t.jpg" price="${item.price}" remark="" name="${item.name}">${item.id}</td><td>${item.name}</td></tr>`).join('')}</table>`); return;
+    }
+    if (requestUrl.pathname === '/activity/support/list') {
+      sendHtml(`<table>${platform.supports.map((item, index) => `<tr><td>${800 + index}</td><td>${item.sort}</td><td>${item.id}</td><td>${item.name}</td><td>${item.price}</td><td>${item.price}</td><td>已上线</td></tr>`).join('')}</table>`); return;
+    }
+    if (requestUrl.pathname === '/activity/support/saveSupport' && request.method === 'POST') {
+      const params = new URLSearchParams(await readBody(request));
+      const item = supportCatalog.find((entry) => String(entry.id) === params.get('supportId'));
+      const configuredItem = item && platform.supports.find((entry) => entry.id === item.id);
+      if (configuredItem) configuredItem.sort = params.get('sort');
+      else if (item) platform.supports.push({ ...item, sort: params.get('sort') });
+      sendJson({ result: { state: 1 } }); return;
+    }
+    if (requestUrl.pathname === '/activity/updateState' && request.method === 'POST') {
+      await readBody(request); platform.published = true; sendJson({ result: { state: 1 } }); return;
+    }
+    sendHtml('<html></html>');
+  });
+  await new Promise((resolve) => fixtureServer.listen(0, '127.0.0.1', resolve));
+  try {
+    const baseUrl = `http://127.0.0.1:${fixtureServer.address().port}`;
+    const effectiveOfferings = presets.small.offerings;
+    const publishOptions = {
+      baseUrl, stateRoot: path.join(temp, 'platform-state'), folder: result.folder, headless: true, log: () => {},
+      showDate: '2026-08-23', startTime: '2026-08-21 00:00:00', endTime: '2026-08-23 10:00:00',
+      appointTime: '2026-08-23', feastDay: '测试节日', confirmOnline: true,
+      offerings: effectiveOfferings, activityType: 'small', activitySort: '60',
+    };
+    const published = await publishToPlatform(publishOptions);
+    assert.equal(published.status, 'published');
+    assert.equal(published.activityId, 901);
+    assert.equal(published.activityUrl, 'https://h5.fixture/activity?type=currency&activityId=901&submitType=activity');
+    assert.equal(platform.uploads.length, new Set([result.manifest.assets.cover.sha256, ...result.manifest.assets.body.map((asset) => asset.sha256)]).size);
+    assert.equal(platform.supports.length, effectiveOfferings.length);
+    assert.equal(platform.createCalls, 1);
+    assert.equal(platform.createParams.get('sort'), '60');
+    assert.equal(platform.createParams.get('showTime'), '2026-08-23');
+    assert.equal(platform.createParams.get('startTime'), '2026-08-21 00:00:00');
+    assert.equal(platform.createParams.get('endTime'), '2026-08-23 10:00:00');
+    assert.equal(platform.createParams.get('appointTime'), '2026-08-23');
+    assert.equal(platform.createParams.get('feastDay'), '测试节日');
+    assert.equal(platform.createParams.get('paiweiSet'), '01');
+    assert.equal(platform.createParams.get('paiweiStartTime'), '2026-08-23 00:00:00');
+    assert.deepEqual([...platform.supports].sort((a, b) => Number(b.sort) - Number(a.sort)).map((item) => normalizePlatformName(item.name)), effectiveOfferings);
+    assert.deepEqual(platform.supports.map((item) => Number(item.sort)), [4, 3, 2, 1]);
+    const publishedManifest = JSON.parse(fs.readFileSync(path.join(result.folder, 'activity-manifest.json'), 'utf8'));
+    assert.deepEqual(publishedManifest.offerings, effectiveOfferings);
+    assert.equal(publishedManifest.offeringSelection.source, 'current-ui-confirmed');
+    assert.equal(publishedManifest.online.platformActivityId, 901);
+    assert.equal(publishedManifest.online.status, 'published');
+    assert.equal(publishedManifest.online.configuredOfferings.length, effectiveOfferings.length);
+    platform.activitySort = '9999';
+    platform.supports.forEach((item, index) => { item.sort = String(index + 1); });
+    const repeated = await publishToPlatform(publishOptions);
+    assert.equal(repeated.status, 'published');
+    assert.equal(platform.createCalls, 1);
+    assert.equal(platform.editCalls, 1);
+    assert.equal(platform.activitySort, '60');
+    assert.equal(platform.uploads.length, new Set([result.manifest.assets.cover.sha256, ...result.manifest.assets.body.map((asset) => asset.sha256)]).size);
+    assert.deepEqual(platform.supports.map((item) => Number(item.sort)), [4, 3, 2, 1]);
+  } finally {
+    await new Promise((resolve) => fixtureServer.close(resolve));
+  }
+
+  const second = finalizeActivity({ appRoot, stageDir, activityRoot, activityType: 'small', title: '另一个标题' });
+  assert.equal(second.alreadyExists, true);
+  assert.equal(second.folder, result.folder);
+
+  fs.appendFileSync(path.join(stageDir, 'body-002.jpg'), 'tamper');
+  const invalid = validateStageManifest(stage, stageDir);
+  assert.equal(invalid.complete, false);
+  assert.match(invalid.issues.join('；'), /哈希变化/);
+  console.log('活动素材核心测试通过');
+} finally {
+  fs.rmSync(temp, { recursive: true, force: true });
+}

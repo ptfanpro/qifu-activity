@@ -1,0 +1,289 @@
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { APP_VERSION, extensionFor, inferActivityDefaults, inspectImage, validateStageManifest, writeJsonAtomic } from './lib.mjs';
+import { recognizeExplicitActivityDate } from './image-date-reader.mjs';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+const sharp = require('sharp');
+
+const EDGE_CANDIDATES = [
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+];
+const PORT = 9334;
+const ENDPOINT = `http://127.0.0.1:${PORT}`;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function cleanUrl(value, base) {
+  const raw = String(value || '').trim().replace(/&amp;/g, '&');
+  if (!raw || raw.startsWith('data:image/gif;base64,R0lGODlhAQABA')) return null;
+  try { return new URL(raw, base).href; } catch { return null; }
+}
+
+export function isPlatformActivityLink(value) {
+  try {
+    const url = new URL(String(value || '').trim().replace(/&amp;/g, '&'));
+    const host = url.hostname.toLowerCase();
+    return (host === 'stqifu.com' || host.endsWith('.stqifu.com')) && /^\/activity(?:\/|$)/i.test(url.pathname);
+  } catch { return false; }
+}
+
+async function connectOrLaunch(profileDir, log) {
+  let browser = await chromium.connectOverCDP(ENDPOINT, { timeout: 1200 }).catch(() => null);
+  if (browser) {
+    log('已复用活动助手专用 Edge，不会打开新窗口。');
+    return browser;
+  }
+  const edge = EDGE_CANDIDATES.find((item) => fs.existsSync(item));
+  if (!edge) throw new Error('没有找到 Microsoft Edge。');
+  fs.mkdirSync(profileDir, { recursive: true });
+  const child = spawn(edge, [
+    `--remote-debugging-port=${PORT}`,
+    '--remote-debugging-address=127.0.0.1',
+    `--user-data-dir=${profileDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    'about:blank',
+  ], { detached: true, stdio: 'ignore', windowsHide: false });
+  child.unref();
+  const deadline = Date.now() + 15000;
+  while (!browser && Date.now() < deadline) {
+    await sleep(300);
+    browser = await chromium.connectOverCDP(ENDPOINT, { timeout: 1000 }).catch(() => null);
+  }
+  if (!browser) throw new Error('活动助手专用 Edge 已启动，但无法连接。请关闭该窗口后重试。');
+  log('已启动活动助手专用 Edge；之后会持续复用同一窗口。');
+  return browser;
+}
+
+async function choosePage(context) {
+  const pages = context.pages().filter((page) => !page.isClosed());
+  return pages.find((page) => page.url() === 'about:blank') || pages[0] || context.newPage();
+}
+
+async function scrollArticle(page) {
+  await page.evaluate(async () => {
+    for (let position = 0; position < document.documentElement.scrollHeight; position += Math.max(500, window.innerHeight * 0.8)) {
+      window.scrollTo(0, position);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+    window.scrollTo(0, 0);
+  });
+  await sleep(500);
+}
+
+async function extractArticle(page) {
+  return page.evaluate(() => {
+    const meta = (name, property = false) => document.querySelector(`meta[${property ? 'property' : 'name'}="${name}"]`)?.content?.trim() || '';
+    const root = document.querySelector('#js_content') || document.querySelector('.rich_media_content') || document.querySelector('article') || document.body;
+    const title = document.querySelector('#activity-name')?.textContent?.trim()
+      || meta('og:title', true)
+      || document.querySelector('h1')?.textContent?.trim()
+      || document.title.trim();
+    const summary = meta('og:description', true)
+      || meta('description')
+      || (root?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    const publishTime = document.querySelector('#publish_time')?.textContent?.trim()
+      || document.querySelector('.rich_media_meta_text')?.textContent?.trim()
+      || '';
+    const coverUrl = meta('og:image', true) || meta('twitter:image') || '';
+    const bodyItems = [...root.querySelectorAll('img')]
+      .map((img) => {
+        const linked = img.closest('a,[data-link],[data-href],[data-url]');
+        const linkUrl = linked
+          ? (linked.getAttribute('href') || linked.getAttribute('data-link') || linked.getAttribute('data-href') || linked.getAttribute('data-url') || '')
+          : '';
+        return {
+          url: img.getAttribute('data-src') || img.getAttribute('data-original') || img.currentSrc || img.src || '',
+          linkUrl,
+        };
+      })
+      .filter((item) => item.url);
+    return { title, summary, publishTime, coverUrl, bodyItems };
+  });
+}
+
+async function pageNeedsLogin(page) {
+  const currentUrl = page.url();
+  if (/\/cgi-bin\/(?:loginpage|home)/i.test(currentUrl)) return true;
+  return page.locator([
+    'input[name="account"]',
+    'input[name="password"]',
+    '.login__type__container',
+    '.login_form',
+  ].join(',')).count().then((count) => count > 0).catch(() => false);
+}
+
+async function waitForArticle(page, log) {
+  const deadline = Date.now() + 10 * 60 * 1000;
+  const ordinaryPageDeadline = Date.now() + 8000;
+  let waitingForLogin = false;
+  while (Date.now() < deadline) {
+    const needsLogin = await pageNeedsLogin(page);
+    if (needsLogin) {
+      if (!waitingForLogin) {
+        waitingForLogin = true;
+        log('页面要求公众号登录，请在活动助手专用 Edge 中完成登录；程序会自动继续。');
+      }
+      await sleep(1000);
+      continue;
+    }
+
+    await scrollArticle(page);
+    const extracted = await extractArticle(page);
+    const bodyItems = (extracted.bodyItems || []).map((item) => ({
+      url: cleanUrl(item.url, page.url()),
+      linkUrl: cleanUrl(item.linkUrl, page.url()),
+    })).filter((item) => item.url);
+    const excludedActivityLinkImages = bodyItems.filter((item) => isPlatformActivityLink(item.linkUrl));
+    const bodyUrls = bodyItems.filter((item) => !isPlatformActivityLink(item.linkUrl)).map((item) => item.url);
+    if (extracted.title && bodyUrls.length) {
+      log(waitingForLogin ? '检测到登录完成，已进入公众号正文。' : '该链接当前可直接访问，无需重复登录。');
+      if (excludedActivityLinkImages.length) log(`已识别并跳过 ${excludedActivityLinkImages.length} 张指向祈福平台活动的公众号入口图；不会下载、编号或写入活动详情。`);
+      return { extracted, bodyUrls, excludedActivityLinkImages };
+    }
+    if (!waitingForLogin && Date.now() >= ordinaryPageDeadline) {
+      throw new Error('当前页面不是可读取的公众号正文，也没有出现登录页。请检查文章或草稿预览地址是否完整。');
+    }
+    await sleep(1000);
+  }
+  throw new Error('等待公众号登录超过 10 分钟，请重新点击“读取公众号内容”。');
+}
+
+async function downloadBuffer(context, page, url) {
+  if (url.startsWith('data:')) {
+    const match = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(url);
+    if (!match) throw new Error('无法解析内嵌图片');
+    return { buffer: match[2] ? Buffer.from(match[3], 'base64') : Buffer.from(decodeURIComponent(match[3])), contentType: match[1] || '' };
+  }
+  const response = await context.request.get(url, {
+    headers: { Referer: page.url(), 'User-Agent': await page.evaluate(() => navigator.userAgent) },
+    timeout: 30000,
+    failOnStatusCode: false,
+  });
+  if (!response.ok()) throw new Error(`下载失败 HTTP ${response.status()}`);
+  return { buffer: await response.body(), contentType: response.headers()['content-type'] || '' };
+}
+
+async function saveImage(context, page, url, baseName, stageDir) {
+  const { buffer, contentType } = await downloadBuffer(context, page, url);
+  if (buffer.length < 64) throw new Error('图片内容为空');
+  let meta;
+  try { meta = await sharp(buffer, { animated: true }).metadata(); } catch { throw new Error('下载内容不是有效图片'); }
+  const ext = extensionFor(meta.format, contentType);
+  const file = `${baseName}${ext}`;
+  const fullPath = path.join(stageDir, file);
+  fs.writeFileSync(fullPath, buffer);
+  return inspectImage(fullPath, { stageFile: file, sourceUrl: url, contentType });
+}
+
+export async function captureArticle({ url, stateRoot, log = console.log, headless = false }) {
+  const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  if (!/^https?:\/\//i.test(url)) throw new Error('请输入以 http:// 或 https:// 开头的公众号文章/预览地址。');
+  fs.mkdirSync(stateRoot, { recursive: true });
+  const stageRoot = path.join(stateRoot, 'staging');
+  fs.mkdirSync(stageRoot, { recursive: true });
+  const staleBefore = Date.now() - 24 * 60 * 60 * 1000;
+  for (const entry of fs.readdirSync(stageRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const candidate = path.join(stageRoot, entry.name);
+    try {
+      if (fs.statSync(candidate).mtimeMs < staleBefore) fs.rmSync(candidate, { recursive: true, force: true });
+    } catch {}
+  }
+  const stageId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomUUID()}`;
+  const stageDir = path.join(stageRoot, stageId);
+  fs.mkdirSync(stageDir);
+
+  let success = false;
+  let ownedBrowser = null;
+  try {
+    const profileDir = path.join(stateRoot, 'browser-profile');
+    let browser;
+    let context;
+    if (headless) {
+      const edge = EDGE_CANDIDATES.find((item) => fs.existsSync(item));
+      if (!edge) throw new Error('没有找到 Microsoft Edge。');
+      browser = await chromium.launch({ headless: true, executablePath: edge });
+      ownedBrowser = browser;
+      context = await browser.newContext();
+    } else {
+      browser = await connectOrLaunch(profileDir, log);
+      context = browser.contexts()[0];
+    }
+    if (!context) throw new Error('专用 Edge 没有可用的浏览器上下文。');
+    const page = await choosePage(context);
+    log('正在打开公众号文章或草稿预览……');
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await sleep(800);
+    const { extracted, bodyUrls, excludedActivityLinkImages } = await waitForArticle(page, log);
+    const coverUrl = cleanUrl(extracted.coverUrl, page.url());
+    log(`已读取标题；正文图片 ${bodyUrls.length} 张，开始下载并校验。`);
+
+    const body = [];
+    for (let index = 0; index < bodyUrls.length; index += 1) {
+      log(`正在下载正文图片 ${index + 1}/${bodyUrls.length}`);
+      body.push(await saveImage(context, page, bodyUrls[index], `body-${String(index + 1).padStart(3, '0')}`, stageDir));
+    }
+    let cover;
+    let coverSource = 'og:image';
+    if (coverUrl) {
+      try { cover = await saveImage(context, page, coverUrl, 'cover-source', stageDir); }
+      catch (error) { log(`封面下载失败，将使用正文首图作为封面：${error.message}`); }
+    }
+    if (!cover) {
+      cover = { ...body[0] };
+      coverSource = 'fallback-first-body-image';
+    }
+    cover.sourceRelation = coverSource;
+
+    const manifest = {
+      schemaVersion: 1,
+      assistantVersion: APP_VERSION,
+      capturedAt: new Date().toISOString(),
+      source: {
+        url: page.url(),
+        requestedUrl: url,
+        type: /mp\.weixin\.qq\.com/i.test(page.url()) ? 'wechat-public-account' : 'web-preview',
+        title: extracted.title.trim(),
+        summary: extracted.summary.trim(),
+        publishTime: extracted.publishTime.trim() || null,
+        exclusions: {
+          platformActivityLinkedImages: excludedActivityLinkImages.map((item) => ({ sourceUrl: item.url, linkUrl: item.linkUrl })),
+        },
+      },
+      assets: { cover, body },
+    };
+    log('正在从正文图片识别明确标注的公历活动日期……');
+    const imageDateEvidence = recognizeExplicitActivityDate({ appRoot, stageDir, assets: manifest.assets });
+    if (imageDateEvidence.status === 'recognized') {
+      log(`图片活动日期已识别：${imageDateEvidence.eventDate}（${imageDateEvidence.sourceFile}）。`);
+    } else if (imageDateEvidence.status === 'conflict') {
+      log('图片中识别到互相冲突的公历日期，将停止自动选择并提示人工核对。');
+    } else {
+      log('图片中未可靠识别到完整公历日期，将使用标题日期兜底；仍无法确定时请人工填写。');
+    }
+    manifest.suggestions = {
+      platform: inferActivityDefaults({
+        title: manifest.source.title,
+        publishTime: manifest.source.publishTime,
+        imageDateEvidence,
+      }),
+    };
+    manifest.checks = validateStageManifest(manifest, stageDir);
+    if (!manifest.checks.complete) throw new Error(manifest.checks.issues.join('；'));
+    writeJsonAtomic(path.join(stageDir, 'stage-manifest.json'), manifest);
+    writeJsonAtomic(path.join(stateRoot, 'current-stage.json'), { stageDir, capturedAt: manifest.capturedAt, sourceUrl: manifest.source.url });
+    success = true;
+    return { stageDir, manifest };
+  } finally {
+    if (ownedBrowser) await ownedBrowser.close().catch(() => {});
+    if (!success) fs.rmSync(stageDir, { recursive: true, force: true });
+  }
+}

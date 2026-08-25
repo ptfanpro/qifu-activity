@@ -1,0 +1,36 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+*.zip
+*.7z
+
+# Machine-local settings, browser sessions and generated activity material
+data/
+tmp/
+runtime/
+browser-profile/
+playwright-profile/
+activity-manifest.json
+platform-publish-state.json
+.env
+.env.*
+!.env.example
+*.cookie*
+*storage-state*.json
+*auth-state*.json
+
+# Customer/business material and diagnostics
+*.log
+*.pdf
+*.crdownload
+diagnostics/
+screenshots/
+generated-activities/
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
