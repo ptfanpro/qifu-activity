@@ -19,7 +19,7 @@ import {
 } from '../src/lib.mjs';
 import { captureArticle, isPlatformActivityLink } from '../src/collector.mjs';
 import { chooseExplicitActivityDate, extractExplicitSolarDates } from '../src/image-date-reader.mjs';
-import { buildExistingActivityEditForm, normalizePlatformName, parseActivityRows, parseConfiguredSupports, parseSupportCatalog, validatePublishInput } from '../src/platform-publisher.mjs';
+import { ACTIVITY_TYPE_LABELS, buildExistingActivityEditForm, normalizePlatformName, parseActivityRows, parseConfiguredSupports, parseSupportCatalog, validatePublishInput } from '../src/platform-publisher.mjs';
 import { publishToPlatform } from '../src/platform-publisher.mjs';
 
 const require = createRequire(import.meta.url);
@@ -28,17 +28,19 @@ const sharp = require('sharp');
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prayer-activity-test-'));
 try {
-  assert.equal(APP_VERSION, '1.3.7');
+  assert.equal(APP_VERSION, '1.3.8');
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/activity?type=currency&activityId=1097'), true);
   assert.equal(isPlatformActivityLink('http://stqifu.com/activity/1097'), true);
   assert.equal(isPlatformActivityLink('https://admin.stqifu.com/activity/list/currency'), true);
   assert.equal(isPlatformActivityLink('https://mp.weixin.qq.com/s/abc'), false);
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/notice/1'), false);
   const presets = loadPresets(appRoot);
-  assert.deepEqual(presets.presetOrder, ['small', 'large', 'zhongyuan']);
+  assert.deepEqual(presets.presetOrder, ['small', 'large', 'zhongyuan', 'qingming']);
   assert.deepEqual(presets.small.offerings, ['莲花祈福灯', '供水养净', '长生禄位', '莲花灯7盏']);
   assert.deepEqual(presets.large.offerings, ['莲花祈福灯', '供水养净', '长生禄位', '莲花灯7盏', '莲花灯49盏', '莲花灯108盏']);
   assert.deepEqual(presets.zhongyuan.offerings, ['供水养净', '莲花祈福灯', '往生极乐灯', '长生禄位', '往生莲位', '莲花灯7盏', '莲花灯49盏', '莲花灯108盏']);
+  assert.deepEqual(presets.qingming.offerings, ['莲花祈福灯', '往生极乐灯', '往生莲位', '长生禄位', '往生灯7盏', '往生灯49盏']);
+  assert.equal(ACTIVITY_TYPE_LABELS.qingming, '清明节');
   assert.equal(inferFestivalName('【丙午年七月十四】恭迎龙树菩萨圣诞!'), '龙树菩萨圣诞');
   assert.deepEqual(inferActivityDefaults({
     title: '【丙午年七月十四】恭迎龙树菩萨圣诞!',
@@ -163,6 +165,23 @@ try {
   assert.equal(zhongyuanResult.manifest.activityType, 'zhongyuan');
   assert.equal(zhongyuanResult.manifest.activityTypeLabel, '中元节');
   assert.deepEqual(zhongyuanResult.manifest.offerings, presets.zhongyuan.offerings);
+
+  const qingmingStageDir = path.join(temp, 'qingming-stage');
+  const qingmingRoot = path.join(temp, 'qingming-activities');
+  fs.mkdirSync(qingmingStageDir, { recursive: true });
+  for (const file of ['cover-source.jpg', 'body-001.jpg', 'body-002.jpg']) {
+    fs.copyFileSync(path.join(stageDir, file), path.join(qingmingStageDir, file));
+  }
+  const qingmingStage = JSON.parse(JSON.stringify(stage));
+  qingmingStage.source.url = 'https://mp.weixin.qq.com/s/qingming-fixture';
+  writeJsonAtomic(path.join(qingmingStageDir, 'stage-manifest.json'), qingmingStage);
+  const qingmingResult = finalizeActivity({
+    appRoot, stageDir: qingmingStageDir, activityRoot: qingmingRoot,
+    activityType: 'qingming', title: '清明节测试活动', summary: '摘要', publishTime: '2026-08-28',
+  });
+  assert.equal(qingmingResult.manifest.activityType, 'qingming');
+  assert.equal(qingmingResult.manifest.activityTypeLabel, '清明节');
+  assert.deepEqual(qingmingResult.manifest.offerings, presets.qingming.offerings);
 
   const activityHtml = `<table><tr><td>901</td><td>9999</td><td>公众号测试活动</td><td>2026-08-21</td><td>2026-09-01</td><td>已下线</td></tr></table>`;
   assert.deepEqual(parseActivityRows(activityHtml), [{ id: 901, sort: '9999', name: '公众号测试活动', state: '已下线' }]);

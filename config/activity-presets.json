@@ -3,7 +3,8 @@
   "presetOrder": [
     "small",
     "large",
-    "zhongyuan"
+    "zhongyuan",
+    "qingming"
   ],
   "small": {
     "label": "小活动",
@@ -39,6 +40,18 @@
       "莲花灯7盏",
       "莲花灯49盏",
       "莲花灯108盏"
+    ]
+  },
+  "qingming": {
+    "label": "清明节",
+    "displayLabel": "清明节（六项）",
+    "offerings": [
+      "莲花祈福灯",
+      "往生极乐灯",
+      "往生莲位",
+      "长生禄位",
+      "往生灯7盏",
+      "往生灯49盏"
     ]
   }
 }

@@ -288,7 +288,7 @@ function Start-NodeAction([string]$Action, $Request) {
 }
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = '祈福活动发布助手 V1.3.7（中元节预设版）'
+$form.Text = '祈福活动发布助手 V1.3.8（清明节预设版）'
 $form.StartPosition = 'CenterScreen'
 $form.Size = New-Object System.Drawing.Size(1130,1010)
 $form.MinimumSize = New-Object System.Drawing.Size(1000,900)

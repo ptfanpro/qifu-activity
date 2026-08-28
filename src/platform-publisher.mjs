@@ -8,6 +8,12 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const sharp = require('sharp');
 const DEFAULT_BASE_URL = 'http://admin.stqifu.com';
+export const ACTIVITY_TYPE_LABELS = Object.freeze({
+  small: '小活动',
+  large: '大活动',
+  zhongyuan: '中元节',
+  qingming: '清明节',
+});
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const SHARED_EDGE_PORT = 19227;
 const SHARED_EDGE_ENDPOINT = `http://127.0.0.1:${SHARED_EDGE_PORT}`;
@@ -239,10 +245,9 @@ export class PlatformPublisher {
       throw new Error('该活动已经上架，不能静默更换供养物；请先在平台下架并人工核对。');
     }
     manifest.offerings = effectiveOfferings;
-    const activityTypeLabels = { small: '小活动', large: '大活动', zhongyuan: '中元节' };
-    if (activityTypeLabels[activityType]) {
+    if (ACTIVITY_TYPE_LABELS[activityType]) {
       manifest.activityType = activityType;
-      manifest.activityTypeLabel = activityTypeLabels[activityType];
+      manifest.activityTypeLabel = ACTIVITY_TYPE_LABELS[activityType];
     }
     manifest.online ||= { platformActivityId: null, activityUrl: null, status: 'pending-platform-creation' };
     if (offeringsChanged) {
