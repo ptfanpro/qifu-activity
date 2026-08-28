@@ -239,9 +239,10 @@ export class PlatformPublisher {
       throw new Error('该活动已经上架，不能静默更换供养物；请先在平台下架并人工核对。');
     }
     manifest.offerings = effectiveOfferings;
-    if (activityType === 'small' || activityType === 'large') {
+    const activityTypeLabels = { small: '小活动', large: '大活动', zhongyuan: '中元节' };
+    if (activityTypeLabels[activityType]) {
       manifest.activityType = activityType;
-      manifest.activityTypeLabel = activityType === 'large' ? '大活动' : '小活动';
+      manifest.activityTypeLabel = activityTypeLabels[activityType];
     }
     manifest.online ||= { platformActivityId: null, activityUrl: null, status: 'pending-platform-creation' };
     if (offeringsChanged) {

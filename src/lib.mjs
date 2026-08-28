@@ -6,7 +6,7 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const sharp = require('sharp');
 
-export const APP_VERSION = '1.3.6';
+export const APP_VERSION = '1.3.7';
 
 const pad2 = (value) => String(value).padStart(2, '0');
 
@@ -186,9 +186,18 @@ export function duplicateGroups(assets) {
 export function loadPresets(appRoot) {
   const file = path.join(appRoot, 'config', 'activity-presets.json');
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-  for (const key of ['small', 'large']) {
+  const presetOrder = Array.isArray(value?.presetOrder) ? value.presetOrder.map(String) : ['small', 'large'];
+  if (!presetOrder.length || new Set(presetOrder).size !== presetOrder.length) {
+    throw new Error('供养物预设顺序为空或包含重复项');
+  }
+  for (const key of presetOrder) {
     if (!Array.isArray(value?.[key]?.offerings) || value[key].offerings.length === 0) {
       throw new Error(`供养物预设缺失：${key}`);
+    }
+    if (!String(value[key].label || '').trim()) throw new Error(`供养物预设名称缺失：${key}`);
+    const offerings = value[key].offerings.map((name) => String(name).trim()).filter(Boolean);
+    if (offerings.length !== value[key].offerings.length || new Set(offerings).size !== offerings.length) {
+      throw new Error(`供养物预设包含空项或重复项：${key}`);
     }
   }
   return value;
@@ -251,7 +260,8 @@ export function finalizeActivity({ appRoot, stageDir, activityRoot, title, summa
   if (existing) return { alreadyExists: true, folder: existing.folder, manifest: existing.manifest };
 
   const presets = loadPresets(appRoot);
-  const type = activityType === 'large' ? 'large' : 'small';
+  const requestedType = String(activityType || 'small');
+  const type = presets.presetOrder.includes(requestedType) ? requestedType : 'small';
   const finalOfferings = Array.isArray(offerings) && offerings.length
     ? [...new Set(offerings.map((x) => String(x).trim()).filter(Boolean))]
     : presets[type].offerings;

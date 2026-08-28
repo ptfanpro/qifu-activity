@@ -28,15 +28,17 @@ const sharp = require('sharp');
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prayer-activity-test-'));
 try {
-  assert.equal(APP_VERSION, '1.3.6');
+  assert.equal(APP_VERSION, '1.3.7');
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/activity?type=currency&activityId=1097'), true);
   assert.equal(isPlatformActivityLink('http://stqifu.com/activity/1097'), true);
   assert.equal(isPlatformActivityLink('https://admin.stqifu.com/activity/list/currency'), true);
   assert.equal(isPlatformActivityLink('https://mp.weixin.qq.com/s/abc'), false);
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/notice/1'), false);
   const presets = loadPresets(appRoot);
+  assert.deepEqual(presets.presetOrder, ['small', 'large', 'zhongyuan']);
   assert.deepEqual(presets.small.offerings, ['莲花祈福灯', '供水养净', '长生禄位', '莲花灯7盏']);
   assert.deepEqual(presets.large.offerings, ['莲花祈福灯', '供水养净', '长生禄位', '莲花灯7盏', '莲花灯49盏', '莲花灯108盏']);
+  assert.deepEqual(presets.zhongyuan.offerings, ['供水养净', '莲花祈福灯', '往生极乐灯', '长生禄位', '往生莲位', '莲花灯7盏', '莲花灯49盏', '莲花灯108盏']);
   assert.equal(inferFestivalName('【丙午年七月十四】恭迎龙树菩萨圣诞!'), '龙树菩萨圣诞');
   assert.deepEqual(inferActivityDefaults({
     title: '【丙午年七月十四】恭迎龙树菩萨圣诞!',
@@ -69,6 +71,10 @@ try {
   const runnerSource = fs.readFileSync(path.join(appRoot, 'src', 'runner.mjs'), 'utf8');
   assert.match(runnerSource, /\.then\(\(\) => process\.exit\(0\)\)/);
   assert.doesNotMatch(runnerSource, /stageDir: result\.stageDir, manifest: result\.manifest/);
+  const uiSource = fs.readFileSync(path.join(appRoot, 'ui', 'ActivityAssistant.ps1'), 'utf8');
+  assert.match(uiSource, /Get-SelectedActivityType/);
+  assert.match(uiSource, /presetOrder/);
+  assert.doesNotMatch(uiSource, /SelectedIndex -eq 1/);
   const fixtureCover = await sharp({ create: { width: 1080, height: 582, channels: 3, background: '#b51f33' } }).jpeg().toBuffer();
   const fixtureBody = await sharp({ create: { width: 1080, height: 1920, channels: 3, background: '#efdcb0' } }).jpeg().toBuffer();
   const fixtureGif = await sharp({ create: { width: 800, height: 1200, channels: 3, background: '#d3aa55' } }).gif().toBuffer();
@@ -140,6 +146,23 @@ try {
     showDate: '2026-08-23', startTime: '2026-08-21 00:00:00',
     endTime: '2026-08-23 10:00:00', appointTime: '2026-08-23',
   }).manifest.source.title, result.manifest.source.title);
+
+  const zhongyuanStageDir = path.join(temp, 'zhongyuan-stage');
+  const zhongyuanRoot = path.join(temp, 'zhongyuan-activities');
+  fs.mkdirSync(zhongyuanStageDir, { recursive: true });
+  for (const file of ['cover-source.jpg', 'body-001.jpg', 'body-002.jpg']) {
+    fs.copyFileSync(path.join(stageDir, file), path.join(zhongyuanStageDir, file));
+  }
+  const zhongyuanStage = JSON.parse(JSON.stringify(stage));
+  zhongyuanStage.source.url = 'https://mp.weixin.qq.com/s/zhongyuan-fixture';
+  writeJsonAtomic(path.join(zhongyuanStageDir, 'stage-manifest.json'), zhongyuanStage);
+  const zhongyuanResult = finalizeActivity({
+    appRoot, stageDir: zhongyuanStageDir, activityRoot: zhongyuanRoot,
+    activityType: 'zhongyuan', title: '中元节测试活动', summary: '摘要', publishTime: '2026-08-28',
+  });
+  assert.equal(zhongyuanResult.manifest.activityType, 'zhongyuan');
+  assert.equal(zhongyuanResult.manifest.activityTypeLabel, '中元节');
+  assert.deepEqual(zhongyuanResult.manifest.offerings, presets.zhongyuan.offerings);
 
   const activityHtml = `<table><tr><td>901</td><td>9999</td><td>公众号测试活动</td><td>2026-08-21</td><td>2026-09-01</td><td>已下线</td></tr></table>`;
   assert.deepEqual(parseActivityRows(activityHtml), [{ id: 901, sort: '9999', name: '公众号测试活动', state: '已下线' }]);

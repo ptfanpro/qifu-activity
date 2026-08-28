@@ -1,7 +1,13 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
+  "presetOrder": [
+    "small",
+    "large",
+    "zhongyuan"
+  ],
   "small": {
     "label": "小活动",
+    "displayLabel": "小活动（基础四项）",
     "offerings": [
       "莲花祈福灯",
       "供水养净",
@@ -11,10 +17,25 @@
   },
   "large": {
     "label": "大活动",
+    "displayLabel": "大活动（增加莲花灯49盏、108盏）",
     "offerings": [
       "莲花祈福灯",
       "供水养净",
       "长生禄位",
+      "莲花灯7盏",
+      "莲花灯49盏",
+      "莲花灯108盏"
+    ]
+  },
+  "zhongyuan": {
+    "label": "中元节",
+    "displayLabel": "中元节（八项）",
+    "offerings": [
+      "供水养净",
+      "莲花祈福灯",
+      "往生极乐灯",
+      "长生禄位",
+      "往生莲位",
       "莲花灯7盏",
       "莲花灯49盏",
       "莲花灯108盏"

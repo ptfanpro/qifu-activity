@@ -34,7 +34,7 @@ function Read-JsonFile([string]$Path) {
 function Save-Settings {
     Write-PrayerAtomicJson -Path $settingsFile -Value ([ordered]@{
         activityRoot = $rootBox.Text.Trim()
-        activityType = if ($typeBox.SelectedIndex -eq 1) { 'large' } else { 'small' }
+        activityType = Get-SelectedActivityType
         platformShowDate = $showDateBox.Text.Trim()
         platformStartTime = $startTimeBox.Text.Trim()
         platformEndTime = $endTimeBox.Text.Trim()
@@ -67,14 +67,33 @@ function Refresh-Log {
     } catch {}
 }
 
+function Get-PresetConfig {
+    return Read-JsonFile (Join-Path $appRoot 'config\activity-presets.json')
+}
+
+function Get-PresetKeys {
+    $presets = Get-PresetConfig
+    $keys = @($presets.presetOrder | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($keys.Count -eq 0) { return @('small','large') }
+    return $keys
+}
+
+function Get-SelectedActivityType {
+    if ($typeBox.SelectedIndex -ge 0 -and $typeBox.SelectedIndex -lt $script:presetKeys.Count) {
+        return [string]$script:presetKeys[$typeBox.SelectedIndex]
+    }
+    return 'small'
+}
+
 function Get-Preset([string]$Type) {
-    $presets = Read-JsonFile (Join-Path $appRoot 'config\activity-presets.json')
-    if ($Type -eq 'large') { return @($presets.large.offerings) }
-    return @($presets.small.offerings)
+    $presets = Get-PresetConfig
+    $property = $presets.PSObject.Properties[$Type]
+    if ($null -eq $property) { $property = $presets.PSObject.Properties['small'] }
+    return @($property.Value.offerings)
 }
 
 function Apply-Preset {
-    $type = if ($typeBox.SelectedIndex -eq 1) { 'large' } else { 'small' }
+    $type = Get-SelectedActivityType
     $offeringsBox.Lines = @(Get-Preset $type)
 }
 
@@ -269,7 +288,7 @@ function Start-NodeAction([string]$Action, $Request) {
 }
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = '祈福活动发布助手 V1.3.6（既有活动顺序修正版）'
+$form.Text = '祈福活动发布助手 V1.3.7（中元节预设版）'
 $form.StartPosition = 'CenterScreen'
 $form.Size = New-Object System.Drawing.Size(1130,1010)
 $form.MinimumSize = New-Object System.Drawing.Size(1000,900)
@@ -335,7 +354,14 @@ $configGroup.Controls.Add($typeLabel)
 
 $typeBox = New-Object System.Windows.Forms.ComboBox
 $typeBox.DropDownStyle = 'DropDownList'
-$typeBox.Items.AddRange(@('小活动（基础四项）','大活动（增加莲花灯49盏、108盏）'))
+$script:presetKeys = @(Get-PresetKeys)
+$presetConfig = Get-PresetConfig
+$presetLabels = @($script:presetKeys | ForEach-Object {
+    $preset = $presetConfig.PSObject.Properties[[string]$_].Value
+    if (-not [string]::IsNullOrWhiteSpace([string]$preset.displayLabel)) { [string]$preset.displayLabel }
+    else { [string]$preset.label }
+})
+$typeBox.Items.AddRange([object[]]$presetLabels)
 $typeBox.SelectedIndex = 0
 $typeBox.Location = New-Object System.Drawing.Point(105,33)
 $typeBox.Size = New-Object System.Drawing.Size(330,32)
@@ -562,7 +588,7 @@ $finalizeButton.Add_Click({
         [System.Windows.Forms.MessageBox]::Show('活动标题不能为空。','缺少标题') | Out-Null
         return
     }
-    $type = if ($typeBox.SelectedIndex -eq 1) { 'large' } else { 'small' }
+    $type = Get-SelectedActivityType
     Save-Settings
     Start-NodeAction 'finalize' ([ordered]@{
         'activity-root' = $rootBox.Text.Trim()
@@ -638,7 +664,7 @@ $publishButton.Add_Click({
         'feast-day' = $feastDayBox.Text.Trim()
         'activity-sort' = [string][int]$sortBox.Value
         offerings = $currentOfferings -join '|'
-        'activity-type' = if ($typeBox.SelectedIndex -eq 1) { 'large' } else { 'small' }
+        'activity-type' = Get-SelectedActivityType
     })
 })
 
@@ -655,7 +681,13 @@ $form.Add_FormClosed({ Exit-PrayerSingleInstance $instance })
 $saved = Read-JsonFile $settingsFile
 $root = Find-PrayerActivityRoot -SavedRoot ([string]$saved.activityRoot)
 if ($root) { $rootBox.Text = $root }
-if ([string]$saved.activityType -eq 'large') { $typeBox.SelectedIndex = 1 }
+$savedType = [string]$saved.activityType
+for ($presetIndex = 0; $presetIndex -lt $script:presetKeys.Count; $presetIndex += 1) {
+    if ([string]$script:presetKeys[$presetIndex] -eq $savedType) {
+        $typeBox.SelectedIndex = $presetIndex
+        break
+    }
+}
 Apply-Preset
 $today = Get-Date
 $showDateBox.Text = if ($saved.platformShowDate) { [string]$saved.platformShowDate } else { $today.ToString('yyyy-MM-dd') }

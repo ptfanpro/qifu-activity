@@ -17,8 +17,13 @@ $testState = Join-Path $appRoot 'tests\ui-state'
 $env:ACTIVITY_UI_SMOKE_TEST = '1'
 $env:PRAYER_ACTIVITY_STATE_ROOT = $testState
 try {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File (Join-Path $appRoot 'ui\ActivityAssistant.ps1')
+    New-Item -ItemType Directory -Force -Path $testState | Out-Null
+    @{ activityType = 'zhongyuan'; platformSort = 60 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $testState 'settings.json') -Encoding UTF8
+    $smokeOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File (Join-Path $appRoot 'ui\ActivityAssistant.ps1')
     if ($LASTEXITCODE -ne 0) { throw '界面启动自检失败。' }
+    if (($smokeOutput -join "`n") -notmatch 'UI_SMOKE_OK\|.*type=2\|offerings=8\|sort=60') {
+        throw "中元节预设界面自检失败：$($smokeOutput -join ' | ')"
+    }
 } finally {
     Remove-Item Env:ACTIVITY_UI_SMOKE_TEST -ErrorAction SilentlyContinue
     Remove-Item Env:PRAYER_ACTIVITY_STATE_ROOT -ErrorAction SilentlyContinue
