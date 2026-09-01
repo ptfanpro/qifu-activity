@@ -17,7 +17,7 @@ import {
   validateStageManifest,
   writeJsonAtomic,
 } from '../src/lib.mjs';
-import { captureArticle, isPlatformActivityLink } from '../src/collector.mjs';
+import { captureArticle, isPlatformActivityLink, selectPlatformActivityEntryExclusions } from '../src/collector.mjs';
 import { chooseExplicitActivityDate, extractExplicitSolarDates } from '../src/image-date-reader.mjs';
 import { ACTIVITY_TYPE_LABELS, buildExistingActivityEditForm, normalizePlatformName, parseActivityRows, parseConfiguredSupports, parseSupportCatalog, validatePublishInput } from '../src/platform-publisher.mjs';
 import { publishToPlatform } from '../src/platform-publisher.mjs';
@@ -28,12 +28,23 @@ const sharp = require('sharp');
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prayer-activity-test-'));
 try {
-  assert.equal(APP_VERSION, '1.3.8');
+  assert.equal(APP_VERSION, '1.3.9');
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/activity?type=currency&activityId=1097'), true);
   assert.equal(isPlatformActivityLink('http://stqifu.com/activity/1097'), true);
   assert.equal(isPlatformActivityLink('https://admin.stqifu.com/activity/list/currency'), true);
+  assert.equal(isPlatformActivityLink('https://mp.weixin.qq.com/mp/redirect?url=https%3A%2F%2Fwww.stqifu.com%2Factivity%3FactivityId%3D1097'), true);
+  assert.equal(isPlatformActivityLink('https://example.test/redirect?target=https%253A%252F%252Fstqifu.com%252Factivity%253FactivityId%253D1098'), true);
   assert.equal(isPlatformActivityLink('https://mp.weixin.qq.com/s/abc'), false);
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/notice/1'), false);
+  assert.deepEqual(selectPlatformActivityEntryExclusions([
+    { url: 'https://img.test/body.jpg', ratio: 1.7 },
+    { url: 'https://img.test/prompt.jpg', ratio: 0.147 },
+    { url: 'https://img.test/entry.jpg', ratio: 0.36, linkCandidates: ['https://mp.weixin.qq.com/mp/redirect?url=https%3A%2F%2Fwww.stqifu.com%2Factivity%3FactivityId%3D1097'] },
+    { url: 'https://img.test/ordinary-linked.jpg', ratio: 0.2, linkCandidates: ['https://example.test/notice'] },
+  ]).excludedItems.map((item) => item.reason), [
+    'platform-activity-entry-prompt',
+    'platform-activity-linked-image',
+  ]);
   const presets = loadPresets(appRoot);
   assert.deepEqual(presets.presetOrder, ['small', 'large', 'zhongyuan', 'qingming']);
   assert.deepEqual(presets.small.offerings, ['莲花祈福灯', '供水养净', '长生禄位', '莲花灯7盏']);
@@ -79,13 +90,15 @@ try {
   assert.doesNotMatch(uiSource, /SelectedIndex -eq 1/);
   const fixtureCover = await sharp({ create: { width: 1080, height: 582, channels: 3, background: '#b51f33' } }).jpeg().toBuffer();
   const fixtureBody = await sharp({ create: { width: 1080, height: 1920, channels: 3, background: '#efdcb0' } }).jpeg().toBuffer();
+  const fixturePrompt = await sharp({ create: { width: 1080, height: 159, channels: 3, background: '#fffdf8' } }).jpeg().toBuffer();
   const fixtureGif = await sharp({ create: { width: 800, height: 1200, channels: 3, background: '#d3aa55' } }).gif().toBuffer();
   const server = http.createServer((request, response) => {
     if (request.url === '/cover.jpg') { response.writeHead(200, { 'Content-Type': 'image/jpeg' }); response.end(fixtureCover); return; }
     if (request.url === '/body.jpg') { response.writeHead(200, { 'Content-Type': 'image/jpeg' }); response.end(fixtureBody); return; }
+    if (request.url === '/prompt.jpg') { response.writeHead(200, { 'Content-Type': 'image/jpeg' }); response.end(fixturePrompt); return; }
     if (request.url === '/body.gif') { response.writeHead(200, { 'Content-Type': 'image/gif' }); response.end(fixtureGif); return; }
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    response.end(`<!doctype html><html><head><title>后备标题</title><meta property="og:title" content="公众号测试活动"><meta property="og:description" content="测试摘要"><meta property="og:image" content="/cover.jpg"></head><body><h1 id="activity-name">公众号测试活动</h1><span id="publish_time">2026-08-21</span><div id="js_content"><img data-src="/body.jpg"><a href="https://www.stqifu.com/activity?activityId=1097"><img data-src="/body.jpg"></a><img data-src="/body.gif"><a data-link="https://stqifu.com/activity?activityId=1098"><img data-src="/body.gif"></a></div></body></html>`);
+    response.end(`<!doctype html><html><head><title>后备标题</title><meta property="og:title" content="公众号测试活动"><meta property="og:description" content="测试摘要"><meta property="og:image" content="/cover.jpg"></head><body><h1 id="activity-name">公众号测试活动</h1><span id="publish_time">2026-08-21</span><div id="js_content"><img data-src="/body.jpg"><a href="https://www.stqifu.com/activity?activityId=1097"><img data-src="/body.jpg"></a><img data-src="/body.gif"><a data-link="https://stqifu.com/activity?activityId=1098"><img data-src="/body.gif"></a><img data-src="/prompt.jpg" data-ratio="0.147222"><a href="https://mp.weixin.qq.com/mp/redirect?url=https%3A%2F%2Fwww.stqifu.com%2Factivity%3FactivityId%3D1099"><span class="js_jump_icon h5_image_link"><img data-src="/body.jpg"></span></a></div></body></html>`);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -96,8 +109,12 @@ try {
     assert.equal(captured.manifest.source.summary, '测试摘要');
     assert.equal(captured.manifest.source.publishTime, '2026-08-21');
     assert.equal(captured.manifest.assets.body.length, 2);
-    assert.equal(captured.manifest.source.exclusions.platformActivityLinkedImages.length, 2);
-    assert.match(captureLogs.join('\n'), /跳过 2 张/);
+    assert.equal(captured.manifest.source.exclusions.platformActivityLinkedImages.length, 4);
+    assert.deepEqual(captured.manifest.source.exclusions.platformActivityLinkedImages.slice(-2).map((item) => item.reason), [
+      'platform-activity-entry-prompt',
+      'platform-activity-linked-image',
+    ]);
+    assert.match(captureLogs.join('\n'), /跳过 4 张/);
     assert.equal(captured.manifest.assets.body[1].format, 'gif');
     assert.equal(captured.manifest.checks.complete, true);
   } finally {

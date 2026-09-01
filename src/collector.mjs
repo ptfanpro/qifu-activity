@@ -23,15 +23,78 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function cleanUrl(value, base) {
   const raw = String(value || '').trim().replace(/&amp;/g, '&');
   if (!raw || raw.startsWith('data:image/gif;base64,R0lGODlhAQABA')) return null;
-  try { return new URL(raw, base).href; } catch { return null; }
+  try { return base ? new URL(raw, base).href : new URL(raw).href; } catch { return null; }
+}
+
+function decodedLinkVariants(value) {
+  const variants = [];
+  let current = String(value || '').trim().replace(/&amp;/g, '&');
+  for (let attempt = 0; current && attempt < 4 && !variants.includes(current); attempt += 1) {
+    variants.push(current);
+    try {
+      const decoded = decodeURIComponent(current);
+      if (decoded === current) break;
+      current = decoded;
+    } catch { break; }
+  }
+  return variants;
 }
 
 export function isPlatformActivityLink(value) {
-  try {
-    const url = new URL(String(value || '').trim().replace(/&amp;/g, '&'));
+  const pending = decodedLinkVariants(value);
+  const checked = new Set();
+  while (pending.length) {
+    const candidate = pending.shift();
+    if (!candidate || checked.has(candidate)) continue;
+    checked.add(candidate);
+    let url;
+    try { url = new URL(candidate); } catch { continue; }
     const host = url.hostname.toLowerCase();
-    return (host === 'stqifu.com' || host.endsWith('.stqifu.com')) && /^\/activity(?:\/|$)/i.test(url.pathname);
-  } catch { return false; }
+    if ((host === 'stqifu.com' || host.endsWith('.stqifu.com')) && /^\/activity(?:\/|$)/i.test(url.pathname)) return true;
+    for (const [, nested] of url.searchParams) {
+      for (const variant of decodedLinkVariants(nested)) {
+        if (/^https?:\/\//i.test(variant) && !checked.has(variant)) pending.push(variant);
+      }
+    }
+  }
+  return false;
+}
+
+export function selectPlatformActivityEntryExclusions(items, baseUrl = '') {
+  const normalized = (items || []).map((item) => {
+    const candidates = [...new Set([
+      ...(Array.isArray(item.linkCandidates) ? item.linkCandidates : []),
+      item.linkUrl,
+    ].map((value) => String(value || '').trim()).filter(Boolean))];
+    const activityLink = candidates.find((value) => isPlatformActivityLink(value)) || '';
+    return {
+      ...item,
+      url: cleanUrl(item.url, baseUrl),
+      linkUrl: activityLink ? (cleanUrl(activityLink, baseUrl) || activityLink) : null,
+      activityLink,
+      ratio: Number(item.ratio) || null,
+    };
+  }).filter((item) => item.url);
+
+  const exclusions = new Map();
+  normalized.forEach((item, index) => {
+    if (!item.activityLink) return;
+    exclusions.set(index, { ...item, reason: 'platform-activity-linked-image' });
+    const prompt = normalized[index - 1];
+    if (prompt && !prompt.activityLink && prompt.ratio && prompt.ratio <= 0.35) {
+      exclusions.set(index - 1, {
+        ...prompt,
+        linkUrl: item.linkUrl,
+        reason: 'platform-activity-entry-prompt',
+      });
+    }
+  });
+  const excludedIndexes = [...exclusions.keys()].sort((left, right) => left - right);
+  return {
+    bodyItems: normalized,
+    excludedItems: excludedIndexes.map((index) => exclusions.get(index)),
+    includedItems: normalized.filter((_, index) => !exclusions.has(index)),
+  };
 }
 
 async function connectOrLaunch(profileDir, log) {
@@ -95,13 +158,26 @@ async function extractArticle(page) {
     const coverUrl = meta('og:image', true) || meta('twitter:image') || '';
     const bodyItems = [...root.querySelectorAll('img')]
       .map((img) => {
-        const linked = img.closest('a,[data-link],[data-href],[data-url]');
-        const linkUrl = linked
-          ? (linked.getAttribute('href') || linked.getAttribute('data-link') || linked.getAttribute('data-href') || linked.getAttribute('data-url') || '')
-          : '';
+        const linkCandidates = [];
+        const linkAttributes = [
+          'href', 'data-link', 'data-href', 'data-url', 'data-target-url', 'data-targeturl',
+          'data-jump-url', 'data-jumpurl', 'data-redirect-url', 'data-redirecturl',
+        ];
+        let node = img;
+        while (node && root.contains(node)) {
+          for (const attribute of linkAttributes) {
+            const value = node.getAttribute?.(attribute);
+            if (value) linkCandidates.push(value);
+          }
+          node = node.parentElement;
+        }
+        const declaredRatio = Number.parseFloat(img.getAttribute('data-ratio') || '');
+        const width = Number.parseFloat(img.getAttribute('data-w') || img.getAttribute('width') || '') || img.naturalWidth;
+        const height = Number.parseFloat(img.getAttribute('data-h') || img.getAttribute('height') || '') || img.naturalHeight;
         return {
           url: img.getAttribute('data-src') || img.getAttribute('data-original') || img.currentSrc || img.src || '',
-          linkUrl,
+          linkCandidates,
+          ratio: Number.isFinite(declaredRatio) && declaredRatio > 0 ? declaredRatio : (width > 0 && height > 0 ? height / width : null),
         };
       })
       .filter((item) => item.url);
@@ -137,12 +213,9 @@ async function waitForArticle(page, log) {
 
     await scrollArticle(page);
     const extracted = await extractArticle(page);
-    const bodyItems = (extracted.bodyItems || []).map((item) => ({
-      url: cleanUrl(item.url, page.url()),
-      linkUrl: cleanUrl(item.linkUrl, page.url()),
-    })).filter((item) => item.url);
-    const excludedActivityLinkImages = bodyItems.filter((item) => isPlatformActivityLink(item.linkUrl));
-    const bodyUrls = bodyItems.filter((item) => !isPlatformActivityLink(item.linkUrl)).map((item) => item.url);
+    const selection = selectPlatformActivityEntryExclusions(extracted.bodyItems, page.url());
+    const excludedActivityLinkImages = selection.excludedItems;
+    const bodyUrls = selection.includedItems.map((item) => item.url);
     if (extracted.title && bodyUrls.length) {
       log(waitingForLogin ? '检测到登录完成，已进入公众号正文。' : '该链接当前可直接访问，无需重复登录。');
       if (excludedActivityLinkImages.length) log(`已识别并跳过 ${excludedActivityLinkImages.length} 张指向祈福平台活动的公众号入口图；不会下载、编号或写入活动详情。`);
@@ -255,7 +328,11 @@ export async function captureArticle({ url, stateRoot, log = console.log, headle
         summary: extracted.summary.trim(),
         publishTime: extracted.publishTime.trim() || null,
         exclusions: {
-          platformActivityLinkedImages: excludedActivityLinkImages.map((item) => ({ sourceUrl: item.url, linkUrl: item.linkUrl })),
+          platformActivityLinkedImages: excludedActivityLinkImages.map((item) => ({
+            sourceUrl: item.url,
+            linkUrl: item.linkUrl,
+            reason: item.reason,
+          })),
         },
       },
       assets: { cover, body },
