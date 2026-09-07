@@ -28,7 +28,7 @@ const sharp = require('sharp');
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prayer-activity-test-'));
 try {
-  assert.equal(APP_VERSION, '1.3.9');
+  assert.equal(APP_VERSION, '1.3.10');
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/activity?type=currency&activityId=1097'), true);
   assert.equal(isPlatformActivityLink('http://stqifu.com/activity/1097'), true);
   assert.equal(isPlatformActivityLink('https://admin.stqifu.com/activity/list/currency'), true);
@@ -216,8 +216,18 @@ try {
   assert.equal(parsedEdit.content, '<p>详情</p>');
   assert.equal(parsedEdit.paiweiSet, '01');
   assert.equal(parsedEdit.isLockBlessingPray, '00');
+  for (const [input, expected] of [
+    [`<input value="独立 '打印' 标题" id="printTitle">`, "独立 '打印' 标题"],
+    [`<input id='printTitle' value='独立 "打印" 标题'>`, '独立 "打印" 标题'],
+    [`<input id="printTitle" value="&amp;quot; &#x5409; &gt; 平安">`, '&quot; 吉 > 平安'],
+  ]) {
+    const edited = buildExistingActivityEditForm(editFormFixture.replace('<input id="printTitle" value="测试活动">', input), '60');
+    assert.equal(edited.printTitle, expected, 'custom title survives HTML quoting and attribute order');
+    assert.equal(edited.name, '测试活动');
+  }
 
-  const platform = { created: false, published: false, uploads: [], supports: [], createCalls: 0, editCalls: 0, createParams: null, activitySort: null };
+  const platform = { created: false, published: false, uploads: [], supports: [], createCalls: 0, editCalls: 0, createParams: null, activitySort: null, printTitle: '', ignorePrintTitleEdit: false, publishCalls: 0 };
+  const htmlAttribute = (value) => String(value).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   const supportCatalog = result.manifest.offerings.map((name, index) => ({ id: 100 + index, name: name === '供水养净' ? '供水\u00ad养净' : name, price: String(index + 1) }));
   const readBody = (request) => new Promise((resolve) => {
     const chunks = [];
@@ -238,6 +248,7 @@ try {
       const params = new URLSearchParams(await readBody(request));
       if (params.get('method') === 'edit') { platform.editCalls += 1; platform.activitySort = params.get('sort'); }
       else { platform.created = true; platform.createCalls += 1; platform.createParams = params; platform.activitySort = params.get('sort'); }
+      if (!platform.ignorePrintTitleEdit) platform.printTitle = params.get('printTitle');
       sendJson({ result: { state: 1 } }); return;
     }
     if (requestUrl.pathname === '/activity/list/currency') {
@@ -245,7 +256,7 @@ try {
       sendHtml(`<html><body><table>${row}</table><script>var url = 'https://h5.fixture'+"/activity?type=currency";</script></body></html>`); return;
     }
     if (requestUrl.pathname === '/activity/edit') {
-      sendHtml(`<form><input id="id" value="901"><input id="noticeShowTime" value=""><input id="code" value=""><input id="typeLabel" value="圣堂祈福"><input id="name" value="${result.manifest.source.title}"><input id="shortTitle" value="${result.manifest.source.title}"><input id="printTitle" value="${result.manifest.source.title}"><textarea id="remark">${result.manifest.source.summary}</textarea><select id="templeId"><option value="8">圣堂</option></select><input id="bannerPic" value="${platform.uploads[0] || ''}"><input id="showTime" value="2026-08-23"><input id="feastDay" value="测试节日"><input id="startTime" value="2026-08-21 00:00:00"><input id="endTime" value="2026-08-23 10:00:00"><select id="timeType"><option value="appoint">指定</option></select><textarea id="appointTime">2026-08-23</textarea><input type="checkbox" id="isLockBlessingPray" value="01"><input id="blessingPray" value=""><input type="checkbox" id="isLockBlessingContent" value="01"><input id="blessingContent" value=""><input type="checkbox" id="paiweiSet" value="01" checked><input id="paiweiStartTime" value="2026-08-23 00:00:00"><textarea id="content"><p>详情</p></textarea></form>`); return;
+      sendHtml(`<form><input id="id" value="901"><input id="noticeShowTime" value=""><input id="code" value=""><input id="typeLabel" value="圣堂祈福"><input id="name" value="${result.manifest.source.title}"><input id="shortTitle" value="${result.manifest.source.title}"><input id="printTitle" value="${htmlAttribute(platform.printTitle)}"><textarea id="remark">${result.manifest.source.summary}</textarea><select id="templeId"><option value="8">圣堂</option></select><input id="bannerPic" value="${platform.uploads[0] || ''}"><input id="showTime" value="2026-08-23"><input id="feastDay" value="测试节日"><input id="startTime" value="2026-08-21 00:00:00"><input id="endTime" value="2026-08-23 10:00:00"><select id="timeType"><option value="appoint">指定</option></select><textarea id="appointTime">2026-08-23</textarea><input type="checkbox" id="isLockBlessingPray" value="01"><input id="blessingPray" value=""><input type="checkbox" id="isLockBlessingContent" value="01"><input id="blessingContent" value=""><input type="checkbox" id="paiweiSet" value="01" checked><input id="paiweiStartTime" value="2026-08-23 00:00:00"><textarea id="content"><p>详情</p></textarea></form>`); return;
     }
     if (requestUrl.pathname === '/activity/support/add') { sendHtml('<input id="ruleTypeId" value="7001">'); return; }
     if (requestUrl.pathname === '/activity/support/edit') {
@@ -268,7 +279,7 @@ try {
       sendJson({ result: { state: 1 } }); return;
     }
     if (requestUrl.pathname === '/activity/updateState' && request.method === 'POST') {
-      await readBody(request); platform.published = true; sendJson({ result: { state: 1 } }); return;
+      await readBody(request); platform.published = true; platform.publishCalls += 1; sendJson({ result: { state: 1 } }); return;
     }
     sendHtml('<html></html>');
   });
@@ -281,7 +292,13 @@ try {
       showDate: '2026-08-23', startTime: '2026-08-21 00:00:00', endTime: '2026-08-23 10:00:00',
       appointTime: '2026-08-23', feastDay: '测试节日', confirmOnline: true,
       offerings: effectiveOfferings, activityType: 'small', activitySort: '60',
+      printTitle: '自定义打印：祈愿 & "吉祥" <平安>',
     };
+    for (const printTitle of [undefined, '', '   ']) {
+      await assert.rejects(publishToPlatform({...publishOptions, printTitle}), /打印标题/);
+      assert.equal(platform.uploads.length,0,'missing title must stop before network writes');
+      assert.equal(platform.createCalls,0);
+    }
     const published = await publishToPlatform(publishOptions);
     assert.equal(published.status, 'published');
     assert.equal(published.activityId, 901);
@@ -290,6 +307,8 @@ try {
     assert.equal(platform.supports.length, effectiveOfferings.length);
     assert.equal(platform.createCalls, 1);
     assert.equal(platform.createParams.get('sort'), '60');
+    assert.equal(platform.createParams.get('printTitle'),publishOptions.printTitle);
+    assert.notEqual(platform.createParams.get('printTitle'),platform.createParams.get('name'));
     assert.equal(platform.createParams.get('showTime'), '2026-08-23');
     assert.equal(platform.createParams.get('startTime'), '2026-08-21 00:00:00');
     assert.equal(platform.createParams.get('endTime'), '2026-08-23 10:00:00');
@@ -304,6 +323,7 @@ try {
     assert.equal(publishedManifest.offeringSelection.source, 'current-ui-confirmed');
     assert.equal(publishedManifest.online.platformActivityId, 901);
     assert.equal(publishedManifest.online.status, 'published');
+    assert.equal(publishedManifest.printTitle,publishOptions.printTitle);
     assert.equal(publishedManifest.online.configuredOfferings.length, effectiveOfferings.length);
     platform.activitySort = '9999';
     platform.supports.forEach((item, index) => { item.sort = String(index + 1); });
@@ -311,9 +331,25 @@ try {
     assert.equal(repeated.status, 'published');
     assert.equal(platform.createCalls, 1);
     assert.equal(platform.editCalls, 1);
+    assert.equal(platform.printTitle,publishOptions.printTitle,'sort-only correction preserves custom print title');
     assert.equal(platform.activitySort, '60');
     assert.equal(platform.uploads.length, new Set([result.manifest.assets.cover.sha256, ...result.manifest.assets.body.map((asset) => asset.sha256)]).size);
     assert.deepEqual(platform.supports.map((item) => Number(item.sort)), [4, 3, 2, 1]);
+    // Old/resumed drafts may contain the article title. Explicit current input
+    // corrects that same ID, without creating/uploading the material again.
+    platform.printTitle=result.manifest.source.title;
+    await publishToPlatform({...publishOptions,confirmOnline:false});
+    assert.equal(platform.printTitle,publishOptions.printTitle);
+    assert.equal(platform.createCalls,1);
+    const editsAfterRecovery=platform.editCalls;
+    await publishToPlatform({...publishOptions,confirmOnline:false});
+    assert.equal(platform.editCalls,editsAfterRecovery,'matching title is not rewritten');
+    await publishToPlatform({...publishOptions,printTitle:"新的独立打印标题 '随喜'",confirmOnline:false});
+    assert.equal(platform.printTitle,"新的独立打印标题 '随喜'");
+    const publishesBeforeFailure=platform.publishCalls;
+    platform.ignorePrintTitleEdit=true;
+    await assert.rejects(publishToPlatform({...publishOptions,printTitle:'平台没有保存的新标题'}),/打印标题.*复核失败/);
+    assert.equal(platform.publishCalls,publishesBeforeFailure,'do not publish after a failed print-title readback');
   } finally {
     await new Promise((resolve) => fixtureServer.close(resolve));
   }

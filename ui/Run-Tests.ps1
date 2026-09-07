@@ -21,9 +21,13 @@ try {
     @{ activityType = 'qingming'; platformSort = 60 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $testState 'settings.json') -Encoding UTF8
     $smokeOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File (Join-Path $appRoot 'ui\ActivityAssistant.ps1')
     if ($LASTEXITCODE -ne 0) { throw '界面启动自检失败。' }
+    if (($smokeOutput -join "`n") -notmatch 'PRINT_TITLE_UI_OK\|independent\|persisted\|restart\|isolated\|legacy\|clear\|running') {
+        throw '打印标题独立输入与恢复自检失败。'
+    }
     if (($smokeOutput -join "`n") -notmatch 'UI_SMOKE_OK\|.*type=3\|offerings=6\|sort=60') {
         throw "清明节预设界面自检失败：$($smokeOutput -join ' | ')"
     }
+    $smokeOutput | Where-Object { $_ -like 'PRINT_TITLE_UI_OK*' }
 } finally {
     Remove-Item Env:ACTIVITY_UI_SMOKE_TEST -ErrorAction SilentlyContinue
     Remove-Item Env:PRAYER_ACTIVITY_STATE_ROOT -ErrorAction SilentlyContinue

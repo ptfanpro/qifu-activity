@@ -134,6 +134,7 @@ async function main() {
       showDate: requireArg(args, 'show-date'), startTime: requireArg(args, 'start-time'),
       endTime: requireArg(args, 'end-time'), appointTime: requireArg(args, 'appoint-time'),
       feastDay: String(args['feast-day'] || ''), confirmOnline: args['draft-only'] !== true,
+      printTitle: requireArg(args, 'print-title'),
       activitySort: String(args['activity-sort'] || '60'),
       offerings, activityType: String(args['activity-type'] || ''),
       headless: args.headless === true,

@@ -6,7 +6,7 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const sharp = require('sharp');
 
-export const APP_VERSION = '1.3.9';
+export const APP_VERSION = '1.3.10';
 
 const pad2 = (value) => String(value).padStart(2, '0');
 

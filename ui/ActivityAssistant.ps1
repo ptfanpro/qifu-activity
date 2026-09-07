@@ -23,6 +23,8 @@ $script:running = $false
 $script:logLength = 0
 $script:lastFolder = $null
 $script:activeAction = $null
+$script:printTitleDraftFolder = ''
+$script:printTitleDraft = ''
 
 New-Item -ItemType Directory -Force -Path $stateRoot | Out-Null
 
@@ -32,6 +34,10 @@ function Read-JsonFile([string]$Path) {
 }
 
 function Save-Settings {
+    if ($script:lastFolder) {
+        $script:printTitleDraftFolder = $script:lastFolder
+        $script:printTitleDraft = $printTitleBox.Text
+    }
     Write-PrayerAtomicJson -Path $settingsFile -Value ([ordered]@{
         activityRoot = $rootBox.Text.Trim()
         activityType = Get-SelectedActivityType
@@ -41,6 +47,8 @@ function Save-Settings {
         platformAppointTime = $appointTimeBox.Text.Trim()
         platformFeastDay = $feastDayBox.Text.Trim()
         platformSort = [int]$sortBox.Value
+        printTitleDraftFolder = $script:printTitleDraftFolder
+        printTitleDraft = $script:printTitleDraft
     })
 }
 
@@ -189,6 +197,7 @@ function Set-Running([bool]$Value) {
     $appointTimeBox.Enabled = -not $Value
     $feastDayBox.Enabled = -not $Value
     $sortBox.Enabled = -not $Value
+    $printTitleBox.Enabled = (-not $Value) -and [bool]$script:lastFolder
     $inferScheduleButton.Enabled = -not $Value
     $publishButton.Enabled = (-not $Value) -and $script:lastFolder -and (Test-Path -LiteralPath $script:lastFolder)
 }
@@ -223,10 +232,17 @@ function Load-Stage {
 function Load-LastFolder {
     $result = Read-JsonFile (Join-Path $stateRoot 'last-finalize.json')
     if ($result -and (Test-Path -LiteralPath $result.folder -PathType Container)) {
+        $previousFolder = $script:lastFolder
         $script:lastFolder = [string]$result.folder
         $openButton.Enabled = $true
         $publishButton.Enabled = -not $script:running
         $manifest = Read-JsonFile (Join-Path $script:lastFolder 'activity-manifest.json')
+        if ($previousFolder -ne $script:lastFolder) {
+            # Only restore an explicit value for this material folder. Never
+            # use source.title or carry another activity's printing title over.
+            $printTitleBox.Text = if ($script:printTitleDraftFolder -eq $script:lastFolder) { $script:printTitleDraft } else { [string]$manifest.printTitle }
+        }
+        $printTitleBox.Enabled = -not $script:running
         if ($script:activeAction -eq 'finalize') {
             $suggestion = if ($manifest.suggestions.platform) { $manifest.suggestions.platform } else { Get-ScheduleSuggestion ([string]$manifest.source.title) ([string]$manifest.source.publishTime) }
             [void](Apply-PlatformSuggestion $suggestion)
@@ -237,7 +253,7 @@ function Load-LastFolder {
             if ($state -eq 'published') {
                 $platformStatus.Text = "平台已发布：活动编号 $($manifest.online.platformActivityId)；$($manifest.online.activityUrl)"
                 $platformStatus.ForeColor = [System.Drawing.Color]::DarkGreen
-                $publishButton.Text = '复核平台发布状态'
+                $publishButton.Text = '复核/更新平台活动'
             } elseif ($manifest.online.platformActivityId) {
                 $platformStatus.Text = "平台发布未闭环：活动编号 $($manifest.online.platformActivityId)，阶段 $state；点击按钮自动续跑。"
                 $platformStatus.ForeColor = [System.Drawing.Color]::DarkOrange
@@ -288,7 +304,7 @@ function Start-NodeAction([string]$Action, $Request) {
 }
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = '祈福活动发布助手 V1.3.9（公众号入口图过滤修正版）'
+$form.Text = '祈福活动发布助手 V1.3.10（自定义打印标题版）'
 $form.StartPosition = 'CenterScreen'
 $form.Size = New-Object System.Drawing.Size(1130,1010)
 $form.MinimumSize = New-Object System.Drawing.Size(1000,900)
@@ -431,7 +447,7 @@ $configGroup.Controls.Add($openButton)
 $platformGroup = New-Object System.Windows.Forms.GroupBox
 $platformGroup.Text = '3. 发布到祈福平台（创建草稿 → 配置供养物 → 复核 → 上架，可断点续跑）'
 $platformGroup.Location = New-Object System.Drawing.Point(24,560)
-$platformGroup.Size = New-Object System.Drawing.Size(1064,210)
+$platformGroup.Size = New-Object System.Drawing.Size(1064,235)
 $form.Controls.Add($platformGroup)
 
 $showDateLabel = New-Object System.Windows.Forms.Label
@@ -517,23 +533,39 @@ $openPlatformButton.Location = New-Object System.Drawing.Point(850,73)
 $openPlatformButton.Size = New-Object System.Drawing.Size(180,45)
 $platformGroup.Controls.Add($openPlatformButton)
 
+$printTitleLabel = New-Object System.Windows.Forms.Label
+$printTitleLabel.Text = '打印标题'
+$printTitleLabel.Location = New-Object System.Drawing.Point(18,127)
+$printTitleLabel.AutoSize = $true
+$platformGroup.Controls.Add($printTitleLabel)
+$printTitleBox = New-Object System.Windows.Forms.TextBox
+$printTitleBox.Location = New-Object System.Drawing.Point(105,122)
+$printTitleBox.Size = New-Object System.Drawing.Size(530,32)
+$printTitleBox.Enabled = $false
+$platformGroup.Controls.Add($printTitleBox)
+$printTitleHint = New-Object System.Windows.Forms.Label
+$printTitleHint.Text = '单独填写；不自动使用文章标题'
+$printTitleHint.Location = New-Object System.Drawing.Point(645,127)
+$printTitleHint.AutoSize = $true
+$platformGroup.Controls.Add($printTitleHint)
+
 $platformStatus = New-Object System.Windows.Forms.Label
 $platformStatus.Text = '请先生成活动素材包。发布按钮会在执行前显示活动标题、日期和供养物供您确认。'
-$platformStatus.Location = New-Object System.Drawing.Point(18,140)
+$platformStatus.Location = New-Object System.Drawing.Point(18,165)
 $platformStatus.Size = New-Object System.Drawing.Size(1012,50)
 $platformStatus.ForeColor = [System.Drawing.Color]::DimGray
 $platformGroup.Controls.Add($platformStatus)
 
 $mainStatus = New-Object System.Windows.Forms.Label
 $mainStatus.Text = '本软件只读取公众号素材；“发布到祈福平台”需单独确认，不会发布公众号文章。'
-$mainStatus.Location = New-Object System.Drawing.Point(24,782)
+$mainStatus.Location = New-Object System.Drawing.Point(24,807)
 $mainStatus.Size = New-Object System.Drawing.Size(1064,32)
 $mainStatus.ForeColor = [System.Drawing.Color]::DarkGreen
 $form.Controls.Add($mainStatus)
 
 $logBox = New-Object System.Windows.Forms.TextBox
-$logBox.Location = New-Object System.Drawing.Point(24,815)
-$logBox.Size = New-Object System.Drawing.Size(1064,140)
+$logBox.Location = New-Object System.Drawing.Point(24,840)
+$logBox.Size = New-Object System.Drawing.Size(1064,115)
 $logBox.Anchor = 'Top,Bottom,Left,Right'
 $logBox.Multiline = $true
 $logBox.ScrollBars = 'Vertical'
@@ -626,6 +658,7 @@ $inferScheduleButton.Add_Click({
 })
 
 $showDateBox.Add_Leave({ if (Sync-PlatformDatesFromEventDate) { Save-Settings } })
+$printTitleBox.Add_Leave({ if (-not $script:running) { Save-Settings } })
 
 $publishButton.Add_Click({
     if (-not $script:lastFolder -or -not (Test-Path -LiteralPath $script:lastFolder)) {
@@ -643,6 +676,11 @@ $publishButton.Add_Click({
         }
     }
     $manifest = Read-JsonFile (Join-Path $script:lastFolder 'activity-manifest.json')
+    if ([string]::IsNullOrWhiteSpace($printTitleBox.Text)) {
+        [System.Windows.Forms.MessageBox]::Show('请单独填写打印标题，不会自动使用文章标题。','缺少打印标题') | Out-Null
+        $printTitleBox.Focus()
+        return
+    }
     $currentOfferings = @($offeringsBox.Lines | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
     if ($currentOfferings.Count -eq 0) {
         [System.Windows.Forms.MessageBox]::Show('当前界面的供养物清单为空，不能发布。','供养物缺失') | Out-Null
@@ -652,7 +690,7 @@ $publishButton.Add_Click({
     $offeringsChanged = (($currentOfferings -join "`n") -cne ($storedOfferings -join "`n"))
     $offerings = $currentOfferings -join '、'
     $offeringNotice = if ($offeringsChanged) { "`r`n注意：素材包中的旧供养物清单将更新为当前界面清单。" } else { '' }
-    $message = "将把以下活动发布到祈福平台：`r`n`r`n标题：$($manifest.source.title)`r`n活动顺序：$([int]$sortBox.Value)（越大越靠前）`r`n活动/展示日期：$($showDateBox.Text)`r`n活动期间：$($startTimeBox.Text) 至 $($endTimeBox.Text)`r`n展示节日：$($feastDayBox.Text)`r`n祈福日期：$($appointTimeBox.Text)`r`n牌位起始日期：$($showDateBox.Text) 00:00:00`r`n供养物显示顺序（从前到后）：$offerings$offeringNotice`r`n`r`n程序会创建草稿、按上述顺序配置供养物、复核后上架。中断后可续跑，是否继续？"
+    $message = "将把以下活动发布到祈福平台：`r`n`r`n标题：$($manifest.source.title)`r`n打印标题：$($printTitleBox.Text.Trim())`r`n活动顺序：$([int]$sortBox.Value)（越大越靠前）`r`n活动/展示日期：$($showDateBox.Text)`r`n活动期间：$($startTimeBox.Text) 至 $($endTimeBox.Text)`r`n展示节日：$($feastDayBox.Text)`r`n祈福日期：$($appointTimeBox.Text)`r`n牌位起始日期：$($showDateBox.Text) 00:00:00`r`n供养物显示顺序（从前到后）：$offerings$offeringNotice`r`n`r`n程序会创建草稿、按上述顺序配置供养物、复核后上架。中断后可续跑，是否继续？"
     if ([System.Windows.Forms.MessageBox]::Show($message,'确认发布到祈福平台',[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Warning) -ne [System.Windows.Forms.DialogResult]::Yes) { return }
     Save-Settings
     Start-NodeAction 'platform-publish' ([ordered]@{
@@ -663,6 +701,7 @@ $publishButton.Add_Click({
         'appoint-time' = $appointTimeBox.Text.Trim()
         'feast-day' = $feastDayBox.Text.Trim()
         'activity-sort' = [string][int]$sortBox.Value
+        'print-title' = $printTitleBox.Text.Trim()
         offerings = $currentOfferings -join '|'
         'activity-type' = Get-SelectedActivityType
     })
@@ -674,11 +713,15 @@ $form.Add_FormClosing({
     if ($script:activeProcess -and -not $script:activeProcess.HasExited) {
         $_.Cancel = $true
         [System.Windows.Forms.MessageBox]::Show('正在处理素材，请等待当前步骤结束。','正在运行') | Out-Null
+    } else {
+        Save-Settings
     }
 })
 $form.Add_FormClosed({ Exit-PrayerSingleInstance $instance })
 
 $saved = Read-JsonFile $settingsFile
+$script:printTitleDraftFolder = [string]$saved.printTitleDraftFolder
+$script:printTitleDraft = [string]$saved.printTitleDraft
 $root = Find-PrayerActivityRoot -SavedRoot ([string]$saved.activityRoot)
 if ($root) { $rootBox.Text = $root }
 $savedType = [string]$saved.activityType
@@ -702,6 +745,7 @@ if ($null -ne $saved.platformSort) {
 Load-Stage
 Load-LastFolder
 if ($env:ACTIVITY_UI_SMOKE_TEST -eq '1') {
+    . (Join-Path $appRoot 'tests\print-title-ui-tests.ps1')
     Write-Output "UI_SMOKE_OK|root=$($rootBox.Text)|type=$($typeBox.SelectedIndex)|offerings=$(@($offeringsBox.Lines).Count)|sort=$([int]$sortBox.Value)"
     $form.Dispose()
     Exit-PrayerSingleInstance $instance

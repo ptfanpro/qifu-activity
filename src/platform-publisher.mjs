@@ -19,10 +19,15 @@ const SHARED_EDGE_PORT = 19227;
 const SHARED_EDGE_ENDPOINT = `http://127.0.0.1:${SHARED_EDGE_PORT}`;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const decodeHtml = (value) => String(value || '')
-  .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<')
-  .replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
-  .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)));
+const decodeHtml = (value) => String(value || '').replace(
+  /&(#x[0-9a-f]+|#\d+|nbsp|amp|lt|gt|quot|apos);/gi,
+  (entity, name) => {
+    const key = name.toLowerCase();
+    if (!key.startsWith('#')) return {nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'"}[key];
+    const code = key.startsWith('#x') ? parseInt(key.slice(2), 16) : Number(key.slice(1));
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+  },
+);
 const stripHtml = (value) => decodeHtml(String(value || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
 const esc = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -94,7 +99,16 @@ function responseOkay(json, action) {
 }
 
 function parseInputValue(html, id) {
-  return decodeHtml(new RegExp(`<[^>]+id=["']${esc(id)}["'][^>]*value=["']([^"']*)`, 'i').exec(html)?.[1] || '');
+  // Respect the enclosing quote and arbitrary attribute order. In particular,
+  // a user's apostrophe inside a double-quoted value must not truncate it.
+  for (const [tag] of String(html).matchAll(/<input\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)) {
+    const attributes = {};
+    for (const match of tag.matchAll(/\s([^\s=<>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+      attributes[match[1].toLowerCase()] = decodeHtml(match[2] ?? match[3] ?? match[4]);
+    }
+    if (attributes.id === id) return attributes.value || '';
+  }
+  return '';
 }
 
 function parseCheckedRadioValue(html, name) {
@@ -134,7 +148,7 @@ export function buildExistingActivityEditForm(html, activitySort) {
     content: parseTextareaValue(html, 'content'),
   };
   const missing = ['id', 'name', 'bannerPic', 'showTime', 'startTime', 'endTime'].filter((field) => !String(form[field] || '').trim());
-  if (missing.length) throw new Error(`活动编辑页缺少必要字段：${missing.join('、')}；为避免覆盖活动资料，未修改顺序。`);
+  if (missing.length) throw new Error(`活动编辑页缺少必要字段：${missing.join('、')}；为避免覆盖活动资料，未修改活动顺序或打印标题。`);
   return form;
 }
 
@@ -230,7 +244,11 @@ export class PlatformPublisher {
     writeJsonAtomic(file, manifest);
   }
 
-  async publish({ folder, showDate, startTime, endTime, appointTime, feastDay = '', offerings = [], activityType = '', activitySort = '60', confirmOnline = true }) {
+  async publish({ folder, showDate, startTime, endTime, appointTime, printTitle, feastDay = '', offerings = [], activityType = '', activitySort = '60', confirmOnline = true }) {
+    // Printing is an explicit per-activity choice, never an article-title default
+    // or an implicit value recovered from an old publishing checkpoint.
+    const effectivePrintTitle = typeof printTitle === 'string' ? printTitle.trim() : '';
+    if (!effectivePrintTitle) throw new Error('请在软件窗口中单独填写打印标题；不会自动使用文章标题。');
     const checked = validatePublishInput(folder, { showDate, startTime, endTime, appointTime });
     const { manifest, manifestFile } = checked;
     const normalizedActivitySort = String(activitySort).trim();
@@ -261,6 +279,8 @@ export class PlatformPublisher {
       this.saveManifest(manifestFile, manifest);
       this.log(`供养物清单已按当前界面更新：${effectiveOfferings.join('、')}。`);
     }
+    manifest.printTitle = effectivePrintTitle;
+    this.saveManifest(manifestFile, manifest);
     await this.open();
     const addHtml = await this.waitForLogin();
     const online = manifest.online;
@@ -301,7 +321,7 @@ export class PlatformPublisher {
       const form = {
         id: '', method: 'add', noticeShowTime: '', sort: normalizedActivitySort, code: '',
         typeLabel: parseInputValue(addHtml, 'typeLabel') || '祈福活动', name: manifest.source.title,
-        shortTitle: manifest.source.title, printTitle: manifest.source.title, remark: manifest.source.summary || '',
+        shortTitle: manifest.source.title, printTitle: effectivePrintTitle, remark: manifest.source.summary || '',
         templeId: parseSelectedValue(addHtml, 'templeId') || '8', bannerPic: imageUrl(manifest.assets.cover),
         showTime: showDate, feastDay, startTime, endTime, timeType: 'appoint', appointTime,
         isLockBlessingPray: '00', blessingPray: '', isLockBlessingContent: '00', blessingContent: '',
@@ -327,17 +347,27 @@ export class PlatformPublisher {
     const activityRows = parseActivityRows(await this.getText('/activity/list/currency'));
     const activityRow = activityRows.find((row) => row.id === activityId);
     if (!activityRow) throw new Error(`平台活动列表中找不到活动 ${activityId}，无法复核活动顺序。`);
-    if (Number(activityRow.sort) !== Number(normalizedActivitySort)) {
-      const editHtml = await this.getText(`/activity/edit?activityId=${activityId}`);
+    const editHtml = await this.getText(`/activity/edit?activityId=${activityId}`);
+    const sortChanged = Number(activityRow.sort) !== Number(normalizedActivitySort);
+    const printTitleChanged = parseInputValue(editHtml, 'printTitle') !== effectivePrintTitle;
+    if (sortChanged || printTitleChanged) {
       const editForm = buildExistingActivityEditForm(editHtml, normalizedActivitySort);
-      this.log(`活动顺序当前为 ${activityRow.sort}，正在修改为 ${normalizedActivitySort}；其他活动资料保持原值。`);
-      await this.postForm('/activity/saveActivity/currency', editForm, '修改活动顺序');
+      editForm.printTitle = effectivePrintTitle;
+      this.log('正在按当前确认的设置更新活动顺序/打印标题；文章标题及其他活动资料保持平台原值。');
+      await this.postForm('/activity/saveActivity/currency', editForm, '更新活动顺序/打印标题');
       const verifiedRow = parseActivityRows(await this.getText('/activity/list/currency')).find((row) => row.id === activityId);
       if (!verifiedRow || Number(verifiedRow.sort) !== Number(normalizedActivitySort)) {
         throw new Error(`活动顺序修改后复核失败：期望 ${normalizedActivitySort}，实际 ${verifiedRow?.sort || '未找到活动'}。`);
       }
       this.log(`活动顺序已修改并复核为 ${normalizedActivitySort}。`);
     }
+    const verifiedTitleHtml = (sortChanged || printTitleChanged)
+      ? await this.getText(`/activity/edit?activityId=${activityId}`) : editHtml;
+    if (parseInputValue(verifiedTitleHtml, 'printTitle') !== effectivePrintTitle) {
+      throw new Error('打印标题保存后复核失败，已停止后续配置和上架；请核对平台后续跑。');
+    }
+    online.verifiedPrintTitle = effectivePrintTitle;
+    this.saveManifest(manifestFile, manifest);
     const addSupportHtml = await this.getText(`/activity/support/add?activityId=${activityId}`);
     const ruleTypeId = parseInputValue(addSupportHtml, 'ruleTypeId');
     const templeId = parseSelectedValue(addHtml, 'templeId') || '8';
@@ -418,7 +448,7 @@ export class PlatformPublisher {
   updateInfoFile(folder, manifest) {
     const infoFile = path.join(folder, '活动信息.txt');
     let text = fs.existsSync(infoFile) ? fs.readFileSync(infoFile, 'utf8').replace(/\r?\n平台活动：[\s\S]*$/m, '') : `活动标题：${manifest.source.title}`;
-    text = `${text.trim()}\r\n平台活动：${manifest.online.status}\r\n平台活动编号：${manifest.online.platformActivityId || '无'}\r\n活动链接：${manifest.online.activityUrl || '待获取'}\r\n`;
+    text = `${text.trim()}\r\n平台活动：${manifest.online.status}\r\n打印标题：${manifest.printTitle}\r\n平台活动编号：${manifest.online.platformActivityId || '无'}\r\n活动链接：${manifest.online.activityUrl || '待获取'}\r\n`;
     fs.writeFileSync(infoFile, text, 'utf8');
   }
 
