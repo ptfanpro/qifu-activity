@@ -6,10 +6,12 @@ function Assert-PrintTitle($Expected, [string]$Context) {
 function Set-TestActivity([string]$Name, $PrintTitle) {
     $folder = Join-Path $stateRoot $Name
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
-    $manifest = @{ source = @{ title = '测试文章标题'; summary = '' }; online = @{ status = 'pending-platform-creation' } }
+    $manifest = @{ source = @{ url = "https://example.test/$Name"; title = '测试文章标题'; summary = '' }; online = @{ status = 'pending-platform-creation' } }
     if ($null -ne $PrintTitle) { $manifest.printTitle = $PrintTitle }
     Write-PrayerAtomicJson -Path (Join-Path $folder 'activity-manifest.json') -Value $manifest
     Write-PrayerAtomicJson -Path (Join-Path $stateRoot 'last-finalize.json') -Value @{ folder = $folder }
+    $rootBox.Text = $stateRoot
+    $urlBox.Text = ''
     Load-LastFolder
 }
 

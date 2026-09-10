@@ -24,10 +24,13 @@ try {
     if (($smokeOutput -join "`n") -notmatch 'PRINT_TITLE_UI_OK\|independent\|persisted\|restart\|isolated\|legacy\|clear\|running') {
         throw '打印标题独立输入与恢复自检失败。'
     }
+    if (($smokeOutput -join "`n") -notmatch 'ACTIVITY_BINDING_UI_OK\|capture\|restart\|cached\|url-edit\|invalid-stage\|root\|same-source') {
+        throw '文章与素材包绑定、缓存状态回归失败。'
+    }
     if (($smokeOutput -join "`n") -notmatch 'UI_SMOKE_OK\|.*type=3\|offerings=6\|sort=60') {
         throw "清明节预设界面自检失败：$($smokeOutput -join ' | ')"
     }
-    $smokeOutput | Where-Object { $_ -like 'PRINT_TITLE_UI_OK*' }
+    $smokeOutput | Where-Object { $_ -like '*_UI_OK*' }
 } finally {
     Remove-Item Env:ACTIVITY_UI_SMOKE_TEST -ErrorAction SilentlyContinue
     Remove-Item Env:PRAYER_ACTIVITY_STATE_ROOT -ErrorAction SilentlyContinue

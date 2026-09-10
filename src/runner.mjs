@@ -122,7 +122,7 @@ async function main() {
       showDate: requireArg(args, 'show-date'), startTime: requireArg(args, 'start-time'),
       endTime: requireArg(args, 'end-time'), appointTime: requireArg(args, 'appoint-time'),
     });
-    output(`RESULT_JSON:${JSON.stringify({ ok: true, action: 'platform-status', folder, online: checked.manifest.online || null })}`);
+    output(`RESULT_JSON:${JSON.stringify({ ok: true, action: 'platform-status', folder, verification: 'local-cache-only', liveVerified: false, online: checked.manifest.online || null })}`);
     return;
   }
   if (command === 'platform-publish') {
@@ -130,6 +130,7 @@ async function main() {
     const offerings = String(args.offerings || '').split('|').map((item) => item.trim()).filter(Boolean);
     const result = await publishToPlatform({
       folder, stateRoot: requireArg(args, 'state-root'), log,
+      expectedSourceUrl: requireArg(args, 'expected-source-url'),
       baseUrl: String(args['platform-base-url'] || 'http://admin.stqifu.com'),
       showDate: requireArg(args, 'show-date'), startTime: requireArg(args, 'start-time'),
       endTime: requireArg(args, 'end-time'), appointTime: requireArg(args, 'appoint-time'),

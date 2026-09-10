@@ -25,6 +25,8 @@ $script:lastFolder = $null
 $script:activeAction = $null
 $script:printTitleDraftFolder = ''
 $script:printTitleDraft = ''
+$script:loadingContext = $false
+$script:capturePending = $false
 
 New-Item -ItemType Directory -Force -Path $stateRoot | Out-Null
 
@@ -199,12 +201,36 @@ function Set-Running([bool]$Value) {
     $sortBox.Enabled = -not $Value
     $printTitleBox.Enabled = (-not $Value) -and [bool]$script:lastFolder
     $inferScheduleButton.Enabled = -not $Value
-    $publishButton.Enabled = (-not $Value) -and $script:lastFolder -and (Test-Path -LiteralPath $script:lastFolder)
+    $publishButton.Enabled = (-not $Value) -and (Test-CurrentActivityBinding)
+}
+
+function Test-CurrentActivityBinding {
+    if ($script:capturePending -or (Test-Path -LiteralPath (Join-Path $stateRoot 'current-stage.json'))) { return $false }
+    if (-not $script:lastFolder) { return $false }
+    try {
+        $parent = [System.IO.Path]::GetFullPath((Split-Path -Parent $script:lastFolder)).TrimEnd('\')
+        $selectedRoot = [System.IO.Path]::GetFullPath($rootBox.Text.Trim()).TrimEnd('\')
+        if (-not [string]::Equals($parent,$selectedRoot,[StringComparison]::OrdinalIgnoreCase)) { return $false }
+        $material = Read-JsonFile (Join-Path $script:lastFolder 'activity-manifest.json')
+        $source = [string]$material.source.url
+        return (-not [string]::IsNullOrWhiteSpace($source)) -and [string]::Equals($source,$urlBox.Text.Trim(),[StringComparison]::Ordinal)
+    } catch { return $false }
+}
+
+function Clear-ActivityBinding([string]$Message) {
+    $script:lastFolder = $null
+    $openButton.Enabled = $false
+    $publishButton.Enabled = $false
+    $publishButton.Text = '发布到祈福平台'
+    $printTitleBox.Text = ''
+    $printTitleBox.Enabled = $false
+    $platformStatus.Text = $Message
+    $platformStatus.ForeColor = [System.Drawing.Color]::DarkOrange
 }
 
 function Load-Stage {
     $current = Read-JsonFile (Join-Path $stateRoot 'current-stage.json')
-    if ($null -eq $current -or -not (Test-Path -LiteralPath $current.stageDir)) {
+    if ($null -eq $current -or [string]::IsNullOrWhiteSpace([string]$current.stageDir) -or -not (Test-Path -LiteralPath $current.stageDir)) {
         $stageStatus.Text = '尚未读取公众号内容。'
         $stageStatus.ForeColor = [System.Drawing.Color]::DimGray
         $finalizeButton.Enabled = $false
@@ -212,6 +238,9 @@ function Load-Stage {
     }
     $manifest = Read-JsonFile (Join-Path $current.stageDir 'stage-manifest.json')
     if ($null -eq $manifest) { return }
+    # Capture can redirect a WeChat preview URL to its final article URL.
+    # Only a successful capture (or blank startup field) may replace the input.
+    if ($script:activeAction -eq 'capture' -or [string]::IsNullOrWhiteSpace($urlBox.Text)) { $urlBox.Text = [string]$manifest.source.url }
     $titleBox.Text = [string]$manifest.source.title
     $summaryBox.Text = [string]$manifest.source.summary
     $timeBox.Text = [string]$manifest.source.publishTime
@@ -230,19 +259,39 @@ function Load-Stage {
 }
 
 function Load-LastFolder {
+    if ($script:loadingContext) { return }
+    $script:loadingContext = $true
+    try {
+    # A captured (or damaged) pending stage must be finalized explicitly. Never
+    # combine its upper-panel article with the last successful material folder.
+    if ($script:capturePending -or (Test-Path -LiteralPath (Join-Path $stateRoot 'current-stage.json'))) {
+        Clear-ActivityBinding '当前文章尚未生成素材包；请先点击“生成活动素材包”，不会沿用上一活动编号。'
+        return
+    }
     $result = Read-JsonFile (Join-Path $stateRoot 'last-finalize.json')
     if ($result -and (Test-Path -LiteralPath $result.folder -PathType Container)) {
         $previousFolder = $script:lastFolder
         $script:lastFolder = [string]$result.folder
+        $manifest = Read-JsonFile (Join-Path $script:lastFolder 'activity-manifest.json')
+        if ([string]::IsNullOrWhiteSpace($urlBox.Text)) { $urlBox.Text = [string]$manifest.source.url }
+        if (-not (Test-CurrentActivityBinding)) {
+            Clear-ActivityBinding '文章来源或归档目录与素材包不一致；请读取当前文章并生成对应素材包。'
+            return
+        }
         $openButton.Enabled = $true
         $publishButton.Enabled = -not $script:running
-        $manifest = Read-JsonFile (Join-Path $script:lastFolder 'activity-manifest.json')
         if ($previousFolder -ne $script:lastFolder) {
             # Only restore an explicit value for this material folder. Never
             # use source.title or carry another activity's printing title over.
             $printTitleBox.Text = if ($script:printTitleDraftFolder -eq $script:lastFolder) { $script:printTitleDraft } else { [string]$manifest.printTitle }
+            $titleBox.Text = [string]$manifest.source.title
+            $summaryBox.Text = [string]$manifest.source.summary
+            $timeBox.Text = [string]$manifest.source.publishTime
         }
         $printTitleBox.Enabled = -not $script:running
+        $platformStatus.Text = '素材包已就绪；核对日期和打印标题后可发布到平台。'
+        $platformStatus.ForeColor = [System.Drawing.Color]::DarkBlue
+        $publishButton.Text = '发布到祈福平台'
         if ($script:activeAction -eq 'finalize') {
             $suggestion = if ($manifest.suggestions.platform) { $manifest.suggestions.platform } else { Get-ScheduleSuggestion ([string]$manifest.source.title) ([string]$manifest.source.publishTime) }
             [void](Apply-PlatformSuggestion $suggestion)
@@ -251,11 +300,11 @@ function Load-LastFolder {
         if ($manifest -and $manifest.online) {
             $state = [string]$manifest.online.status
             if ($state -eq 'published') {
-                $platformStatus.Text = "平台已发布：活动编号 $($manifest.online.platformActivityId)；$($manifest.online.activityUrl)"
-                $platformStatus.ForeColor = [System.Drawing.Color]::DarkGreen
+                $platformStatus.Text = "本地记录：活动编号 $($manifest.online.platformActivityId) 曾发布，待线上复核；启动不会自动发布。"
+                $platformStatus.ForeColor = [System.Drawing.Color]::DarkOrange
                 $publishButton.Text = '复核/更新平台活动'
             } elseif ($manifest.online.platformActivityId) {
-                $platformStatus.Text = "平台发布未闭环：活动编号 $($manifest.online.platformActivityId)，阶段 $state；点击按钮自动续跑。"
+                $platformStatus.Text = "本地记录：活动编号 $($manifest.online.platformActivityId)，阶段 $state，待线上复核；确认后续跑。"
                 $platformStatus.ForeColor = [System.Drawing.Color]::DarkOrange
                 $publishButton.Text = '继续发布到祈福平台'
             } else {
@@ -264,7 +313,10 @@ function Load-LastFolder {
                 $publishButton.Text = '发布到祈福平台'
             }
         }
+    } else {
+        Clear-ActivityBinding '尚未生成有效的活动素材包；请先读取文章并生成素材包。'
     }
+    } finally { $script:loadingContext = $false }
 }
 
 function Start-NodeAction([string]$Action, $Request) {
@@ -296,6 +348,10 @@ function Start-NodeAction([string]$Action, $Request) {
     $script:activeProcess = New-Object System.Diagnostics.Process
     $script:activeProcess.StartInfo = $info
     $script:activeAction = $Action
+    if ($Action -eq 'capture') {
+        $script:capturePending = $true
+        Clear-ActivityBinding '正在读取当前文章；上一活动的编号和发布状态已解除关联。'
+    }
     Set-Running $true
     $mainStatus.Text = if ($Action -eq 'platform-publish') { '正在发布到祈福平台。程序会复用每日祈福专用 Edge；如需登录，登录后会自动继续。' } else { '正在读取。可直接访问的预览不会要求登录；若页面要求登录，请在专用 Edge 中完成，程序会自动继续。' }
     $mainStatus.ForeColor = [System.Drawing.Color]::DarkBlue
@@ -304,7 +360,7 @@ function Start-NodeAction([string]$Action, $Request) {
 }
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = '祈福活动发布助手 V1.3.10（自定义打印标题版）'
+$form.Text = '祈福活动发布助手 V1.3.11（活动绑定与发布核验版）'
 $form.StartPosition = 'CenterScreen'
 $form.Size = New-Object System.Drawing.Size(1130,1010)
 $form.MinimumSize = New-Object System.Drawing.Size(1000,900)
@@ -585,11 +641,20 @@ $processTimer.Add_Tick({
         $script:activeProcess = $null
         Set-Running $false
         if ($code -eq 0) {
+            $script:capturePending = $false
             Load-Stage
             Load-LastFolder
+            if ($script:activeAction -eq 'platform-publish' -and (Test-CurrentActivityBinding)) {
+                $verified = Read-JsonFile (Join-Path $script:lastFolder 'activity-manifest.json')
+                if ($verified.online.status -eq 'published' -and $verified.online.verification.published -eq $true) {
+                    $platformStatus.Text = "已完成线上复核：活动编号 $($verified.online.platformActivityId)；$($verified.online.activityUrl)"
+                    $platformStatus.ForeColor = [System.Drawing.Color]::DarkGreen
+                }
+            }
             $mainStatus.Text = if ($script:activeAction -eq 'platform-publish') { '祈福平台发布流程已完成并复核。活动编号和链接已写入素材包清单。' } elseif ($script:activeAction -eq 'finalize' -and $script:lastFolder) { "素材包已生成：$($script:lastFolder)" } else { '公众号内容读取完成，请核对信息后生成素材包。' }
             $mainStatus.ForeColor = [System.Drawing.Color]::DarkGreen
         } else {
+            Load-LastFolder
             $mainStatus.Text = '操作未完成，请查看日志。已经成功的暂存文件不会写入活动归档目录。'
             $mainStatus.ForeColor = [System.Drawing.Color]::DarkRed
         }
@@ -605,6 +670,8 @@ $browseButton.Add_Click({
 })
 
 $typeBox.Add_SelectedIndexChanged({ Apply-Preset; if (-not $script:running) { Save-Settings } })
+$urlBox.Add_TextChanged({ if (-not $script:loadingContext -and -not $script:running) { Load-LastFolder } })
+$rootBox.Add_TextChanged({ if (-not $script:loadingContext -and -not $script:running) { Load-LastFolder } })
 
 $captureButton.Add_Click({
     if ([string]::IsNullOrWhiteSpace($urlBox.Text)) {
@@ -638,7 +705,7 @@ $openButton.Add_Click({
 
 $inferScheduleButton.Add_Click({
     $manifest = $null
-    if ($script:lastFolder -and (Test-Path -LiteralPath (Join-Path $script:lastFolder 'activity-manifest.json'))) {
+    if ((Test-CurrentActivityBinding) -and (Test-Path -LiteralPath (Join-Path $script:lastFolder 'activity-manifest.json'))) {
         $manifest = Read-JsonFile (Join-Path $script:lastFolder 'activity-manifest.json')
     }
     if ($null -eq $manifest) {
@@ -661,8 +728,9 @@ $showDateBox.Add_Leave({ if (Sync-PlatformDatesFromEventDate) { Save-Settings } 
 $printTitleBox.Add_Leave({ if (-not $script:running) { Save-Settings } })
 
 $publishButton.Add_Click({
-    if (-not $script:lastFolder -or -not (Test-Path -LiteralPath $script:lastFolder)) {
-        [System.Windows.Forms.MessageBox]::Show('请先生成或选择一个有效的活动素材包。','缺少素材包') | Out-Null
+    if (-not (Test-CurrentActivityBinding)) {
+        Load-LastFolder
+        [System.Windows.Forms.MessageBox]::Show('当前文章与素材包尚未绑定，请先读取文章并生成素材包。不会更新上一活动。','素材包未就绪') | Out-Null
         return
     }
     if (-not (Sync-PlatformDatesFromEventDate)) {
@@ -695,6 +763,7 @@ $publishButton.Add_Click({
     Save-Settings
     Start-NodeAction 'platform-publish' ([ordered]@{
         folder = $script:lastFolder
+        'expected-source-url' = $urlBox.Text.Trim()
         'show-date' = $showDateBox.Text.Trim()
         'start-time' = $startTimeBox.Text.Trim()
         'end-time' = $endTimeBox.Text.Trim()
@@ -746,6 +815,7 @@ Load-Stage
 Load-LastFolder
 if ($env:ACTIVITY_UI_SMOKE_TEST -eq '1') {
     . (Join-Path $appRoot 'tests\print-title-ui-tests.ps1')
+    . (Join-Path $appRoot 'tests\activity-binding-ui-tests.ps1')
     Write-Output "UI_SMOKE_OK|root=$($rootBox.Text)|type=$($typeBox.SelectedIndex)|offerings=$(@($offeringsBox.Lines).Count)|sort=$([int]$sortBox.Value)"
     $form.Dispose()
     Exit-PrayerSingleInstance $instance

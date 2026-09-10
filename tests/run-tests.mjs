@@ -20,7 +20,7 @@ import {
 import { captureArticle, isPlatformActivityLink, selectPlatformActivityEntryExclusions } from '../src/collector.mjs';
 import { chooseExplicitActivityDate, extractExplicitSolarDates } from '../src/image-date-reader.mjs';
 import { ACTIVITY_TYPE_LABELS, buildExistingActivityEditForm, normalizePlatformName, parseActivityRows, parseConfiguredSupports, parseSupportCatalog, validatePublishInput } from '../src/platform-publisher.mjs';
-import { publishToPlatform } from '../src/platform-publisher.mjs';
+import { publishToPlatform, PlatformPublisher } from '../src/platform-publisher.mjs';
 
 const require = createRequire(import.meta.url);
 const sharp = require('sharp');
@@ -28,7 +28,7 @@ const sharp = require('sharp');
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prayer-activity-test-'));
 try {
-  assert.equal(APP_VERSION, '1.3.10');
+  assert.equal(APP_VERSION, '1.3.11');
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/activity?type=currency&activityId=1097'), true);
   assert.equal(isPlatformActivityLink('http://stqifu.com/activity/1097'), true);
   assert.equal(isPlatformActivityLink('https://admin.stqifu.com/activity/list/currency'), true);
@@ -226,7 +226,7 @@ try {
     assert.equal(edited.name, '测试活动');
   }
 
-  const platform = { created: false, published: false, uploads: [], supports: [], createCalls: 0, editCalls: 0, createParams: null, activitySort: null, printTitle: '', ignorePrintTitleEdit: false, publishCalls: 0 };
+  const platform = { created: false, published: false, uploads: [], supports: [], createCalls: 0, editCalls: 0, createParams: null, activitySort: null, printTitle: '', ignorePrintTitleEdit: false, publishCalls: 0, identityFault: '', ignorePublish: false };
   const htmlAttribute = (value) => String(value).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   const supportCatalog = result.manifest.offerings.map((name, index) => ({ id: 100 + index, name: name === '供水养净' ? '供水\u00ad养净' : name, price: String(index + 1) }));
   const readBody = (request) => new Promise((resolve) => {
@@ -236,7 +236,11 @@ try {
   });
   const fixtureServer = http.createServer(async (request, response) => {
     const requestUrl = new URL(request.url, 'http://127.0.0.1');
-    const sendHtml = (html) => { response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); response.end(html); };
+    const sendHtml = (html) => {
+      if (requestUrl.pathname === '/activity/edit' && platform.identityFault === 'edit-id') html = html.replace('id="id" value="901"','id="id" value="999"');
+      if (requestUrl.pathname === '/activity/edit' && platform.identityFault === 'cover') html = html.replace(`id="bannerPic" value="${platform.uploads[0]}"`, 'id="bannerPic" value="https://img.fixture/another-cover.jpg"');
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); response.end(html);
+    };
     const sendJson = (value) => { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(value)); };
     if (requestUrl.pathname === '/pic/upload' && request.method === 'POST') {
       await readBody(request); const url = `https://img.fixture/${platform.uploads.length + 1}.jpg`; platform.uploads.push(url); sendJson({ error: 0, url }); return;
@@ -252,8 +256,8 @@ try {
       sendJson({ result: { state: 1 } }); return;
     }
     if (requestUrl.pathname === '/activity/list/currency') {
-      const row = platform.created ? `<tr><td>901</td><td>${platform.activitySort}</td><td>${result.manifest.source.title}</td><td>开始</td><td>结束</td><td>${platform.published ? '进行中' : '已下线'}</td></tr>` : '';
-      sendHtml(`<html><body><table>${row}</table><script>var url = 'https://h5.fixture'+"/activity?type=currency";</script></body></html>`); return;
+      const row = platform.created && platform.identityFault !== 'missing' ? `<tr><td>901</td><td>${platform.activitySort}</td><td>${platform.identityFault === 'title' ? '另一个活动' : result.manifest.source.title}</td><td>开始</td><td>结束</td><td>${platform.published ? '进行中' : '已下线'}</td></tr>` : '';
+      sendHtml(`<html><body><table>${row}${platform.identityFault === 'duplicate' ? row : ''}</table><script>var url = 'https://h5.fixture'+"/activity?type=currency";</script></body></html>`); return;
     }
     if (requestUrl.pathname === '/activity/edit') {
       sendHtml(`<form><input id="id" value="901"><input id="noticeShowTime" value=""><input id="code" value=""><input id="typeLabel" value="圣堂祈福"><input id="name" value="${result.manifest.source.title}"><input id="shortTitle" value="${result.manifest.source.title}"><input id="printTitle" value="${htmlAttribute(platform.printTitle)}"><textarea id="remark">${result.manifest.source.summary}</textarea><select id="templeId"><option value="8">圣堂</option></select><input id="bannerPic" value="${platform.uploads[0] || ''}"><input id="showTime" value="2026-08-23"><input id="feastDay" value="测试节日"><input id="startTime" value="2026-08-21 00:00:00"><input id="endTime" value="2026-08-23 10:00:00"><select id="timeType"><option value="appoint">指定</option></select><textarea id="appointTime">2026-08-23</textarea><input type="checkbox" id="isLockBlessingPray" value="01"><input id="blessingPray" value=""><input type="checkbox" id="isLockBlessingContent" value="01"><input id="blessingContent" value=""><input type="checkbox" id="paiweiSet" value="01" checked><input id="paiweiStartTime" value="2026-08-23 00:00:00"><textarea id="content"><p>详情</p></textarea></form>`); return;
@@ -279,7 +283,7 @@ try {
       sendJson({ result: { state: 1 } }); return;
     }
     if (requestUrl.pathname === '/activity/updateState' && request.method === 'POST') {
-      await readBody(request); platform.published = true; platform.publishCalls += 1; sendJson({ result: { state: 1 } }); return;
+      await readBody(request); if (!platform.ignorePublish) platform.published = true; platform.publishCalls += 1; sendJson({ result: { state: 1 } }); return;
     }
     sendHtml('<html></html>');
   });
@@ -293,7 +297,25 @@ try {
       appointTime: '2026-08-23', feastDay: '测试节日', confirmOnline: true,
       offerings: effectiveOfferings, activityType: 'small', activitySort: '60',
       printTitle: '自定义打印：祈愿 & "吉祥" <平安>',
+      expectedSourceUrl: result.manifest.source.url,
     };
+    // The exact production regression: an old package receives new article UI settings.
+    // Assert rejection before both browser activity and local manifest mutation.
+    for (const expectedSourceUrl of ['', undefined, 'https://example.test/new-article']) {
+      const guard = new PlatformPublisher();
+      let sideEffects = 0;
+      guard.open = async () => { sideEffects++; throw new Error('UNEXPECTED_BROWSER'); };
+      guard.saveManifest = () => { sideEffects++; throw new Error('UNEXPECTED_WRITE'); };
+      const before = sha256File(path.join(result.folder, 'activity-manifest.json'));
+      await assert.rejects(guard.publish({...publishOptions, expectedSourceUrl}), /文章.*(来源|不一致|素材包)/);
+      assert.equal(sideEffects, 0);
+      assert.equal(sha256File(path.join(result.folder, 'activity-manifest.json')), before);
+    }
+    fs.mkdirSync(publishOptions.stateRoot, {recursive:true});
+    writeJsonAtomic(path.join(publishOptions.stateRoot, 'current-stage.json'), {stageDir:'missing-stage'});
+    await assert.rejects(publishToPlatform(publishOptions), /当前文章.*素材包/);
+    assert.equal(platform.uploads.length,0);
+    fs.unlinkSync(path.join(publishOptions.stateRoot, 'current-stage.json'));
     for (const printTitle of [undefined, '', '   ']) {
       await assert.rejects(publishToPlatform({...publishOptions, printTitle}), /打印标题/);
       assert.equal(platform.uploads.length,0,'missing title must stop before network writes');
@@ -325,12 +347,33 @@ try {
     assert.equal(publishedManifest.online.status, 'published');
     assert.equal(publishedManifest.printTitle,publishOptions.printTitle);
     assert.equal(publishedManifest.online.configuredOfferings.length, effectiveOfferings.length);
+    assert.equal(publishedManifest.online.verification.published,true);
+    // Missing/ambiguous/foreign remote IDs must stop before any local or online write.
+    const beforeIdentity = sha256File(path.join(result.folder, 'activity-manifest.json'));
+    for (const fault of ['missing','duplicate','title','edit-id','cover']) {
+      platform.identityFault = fault;
+      const before = [platform.uploads.length,platform.createCalls,platform.editCalls,platform.publishCalls];
+      await assert.rejects(publishToPlatform(publishOptions), /线上.*(编号|身份)/);
+      assert.deepEqual([platform.uploads.length,platform.createCalls,platform.editCalls,platform.publishCalls],before);
+      assert.equal(sha256File(path.join(result.folder, 'activity-manifest.json')),beforeIdentity);
+    }
+    platform.identityFault='';
+    // An acknowledgement without the matching live row cannot report success.
+    platform.published=false;
+    platform.ignorePublish=true;
+    await assert.rejects(publishToPlatform(publishOptions), /未确认.*已上架/);
+    assert.notEqual(JSON.parse(fs.readFileSync(path.join(result.folder,'activity-manifest.json'),'utf8')).online.status,'published');
+    platform.ignorePublish=false;
+    await publishToPlatform(publishOptions);
+    assert.equal(platform.createCalls,1,'failed acknowledgement retry must reuse the same ID');
+    const publishesAfterRecovery=platform.publishCalls;
     platform.activitySort = '9999';
     platform.supports.forEach((item, index) => { item.sort = String(index + 1); });
     const repeated = await publishToPlatform(publishOptions);
     assert.equal(repeated.status, 'published');
     assert.equal(platform.createCalls, 1);
     assert.equal(platform.editCalls, 1);
+    assert.equal(platform.publishCalls,publishesAfterRecovery,'already live activity must not be published again');
     assert.equal(platform.printTitle,publishOptions.printTitle,'sort-only correction preserves custom print title');
     assert.equal(platform.activitySort, '60');
     assert.equal(platform.uploads.length, new Set([result.manifest.assets.cover.sha256, ...result.manifest.assets.body.map((asset) => asset.sha256)]).size);

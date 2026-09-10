@@ -111,6 +111,35 @@ function parseInputValue(html, id) {
   return '';
 }
 
+export function validateActivitySource(folder, expectedSourceUrl, stateRoot) {
+  const source = typeof expectedSourceUrl === 'string' ? expectedSourceUrl.trim() : '';
+  if (!source) throw new Error('缺少当前文章来源，禁止沿用历史素材包发布；请重新生成本次发布请求。');
+  const manifest = JSON.parse(fs.readFileSync(path.join(folder, 'activity-manifest.json'), 'utf8'));
+  if (manifest.source?.url !== source) throw new Error('当前文章来源与素材包不一致，已停止；不会修改上一活动。');
+  if (stateRoot && fs.existsSync(path.join(stateRoot, 'current-stage.json'))) {
+    throw new Error('当前文章还有待确认素材，请先生成活动素材包，再执行发布。');
+  }
+  return manifest;
+}
+
+function isPublishedRow(row) {
+  return ['已上线', '已上架', '进行中'].includes(String(row?.state || '').trim());
+}
+
+function requireOnlineIdentity(rows, editHtml, manifest) {
+  const id = Number(manifest.online?.platformActivityId);
+  const matching = rows.filter((row) => row.id === id);
+  const coverUrl = manifest.online?.uploads?.[manifest.assets.cover.sha256]?.url;
+  if (!Number.isSafeInteger(id) || id <= 0 || matching.length !== 1) {
+    throw new Error('线上找不到唯一的本活动编号，已停止；不会新建或修改其他活动。');
+  }
+  if (matching[0].name !== manifest.source.title || parseInputValue(editHtml, 'name') !== manifest.source.title
+      || Number(parseInputValue(editHtml, 'id')) !== id || !coverUrl || parseInputValue(editHtml, 'bannerPic') !== coverUrl) {
+    throw new Error('线上活动身份与本素材包不一致（编号、标题或封面），已停止全部上传和修改。');
+  }
+  return matching[0];
+}
+
 function parseCheckedRadioValue(html, name) {
   return decodeHtml(new RegExp(`<input[^>]+name=["']${esc(name)}["'][^>]+value=["']([^"']*)["'][^>]*checked`, 'i').exec(html)?.[1]
     || new RegExp(`<input[^>]+value=["']([^"']*)["'][^>]+name=["']${esc(name)}["'][^>]*checked`, 'i').exec(html)?.[1] || '00');
@@ -244,11 +273,12 @@ export class PlatformPublisher {
     writeJsonAtomic(file, manifest);
   }
 
-  async publish({ folder, showDate, startTime, endTime, appointTime, printTitle, feastDay = '', offerings = [], activityType = '', activitySort = '60', confirmOnline = true }) {
+  async publish({ folder, expectedSourceUrl, stateRoot = this.stateRoot, showDate, startTime, endTime, appointTime, printTitle, feastDay = '', offerings = [], activityType = '', activitySort = '60', confirmOnline = true }) {
     // Printing is an explicit per-activity choice, never an article-title default
     // or an implicit value recovered from an old publishing checkpoint.
     const effectivePrintTitle = typeof printTitle === 'string' ? printTitle.trim() : '';
     if (!effectivePrintTitle) throw new Error('请在软件窗口中单独填写打印标题；不会自动使用文章标题。');
+    validateActivitySource(folder, expectedSourceUrl, stateRoot);
     const checked = validatePublishInput(folder, { showDate, startTime, endTime, appointTime });
     const { manifest, manifestFile } = checked;
     const normalizedActivitySort = String(activitySort).trim();
@@ -259,7 +289,19 @@ export class PlatformPublisher {
     if (!effectiveOfferings.length) throw new Error('本次发布没有收到当前界面的供养物清单，已停止，避免沿用旧素材包配置。');
     const previousOfferings = Array.isArray(manifest.offerings) ? manifest.offerings.map(String) : [];
     const offeringsChanged = previousOfferings.join('\n') !== effectiveOfferings.join('\n');
-    if (offeringsChanged && manifest.online?.status === 'published') {
+    if (manifest.online?.status === 'published' && !manifest.online.platformActivityId) {
+      throw new Error('本地发布记录缺少活动编号，已停止，不能自动创建替代活动。');
+    }
+    // Read-only identity check precedes uploads, manifest edits and platform writes.
+    await this.open();
+    const addHtml = await this.waitForLogin();
+    let existingRow = null;
+    if (manifest.online?.platformActivityId) {
+      const rows = parseActivityRows(await this.getText('/activity/list/currency'));
+      const edit = await this.getText(`/activity/edit?activityId=${Number(manifest.online.platformActivityId)}`);
+      existingRow = requireOnlineIdentity(rows, edit, manifest);
+    }
+    if (offeringsChanged && (manifest.online?.status === 'published' || isPublishedRow(existingRow))) {
       throw new Error('该活动已经上架，不能静默更换供养物；请先在平台下架并人工核对。');
     }
     manifest.offerings = effectiveOfferings;
@@ -280,9 +322,8 @@ export class PlatformPublisher {
       this.log(`供养物清单已按当前界面更新：${effectiveOfferings.join('、')}。`);
     }
     manifest.printTitle = effectivePrintTitle;
+    if (manifest.online.verification) delete manifest.online.verification;
     this.saveManifest(manifestFile, manifest);
-    await this.open();
-    const addHtml = await this.waitForLogin();
     const online = manifest.online;
 
     online.uploads ||= {};
@@ -337,7 +378,8 @@ export class PlatformPublisher {
         if (parseInputValue(editHtml, 'bannerPic') === imageUrl(manifest.assets.cover)) matches.push(row);
       }
       if (!matches.length) throw new Error('平台返回创建成功，但活动列表中没有找到新活动；不会再次创建，请人工核对后续跑。');
-      online.platformActivityId = Math.max(...matches.map((row) => row.id));
+      if (matches.length !== 1) throw new Error('平台返回多个同标题同封面的活动，不能唯一确认本次编号，已停止。');
+      online.platformActivityId = matches[0].id;
       online.status = 'activity-created';
       this.saveManifest(manifestFile, manifest);
       this.log(`活动草稿已创建，平台编号 ${online.platformActivityId}。`);
@@ -348,6 +390,7 @@ export class PlatformPublisher {
     const activityRow = activityRows.find((row) => row.id === activityId);
     if (!activityRow) throw new Error(`平台活动列表中找不到活动 ${activityId}，无法复核活动顺序。`);
     const editHtml = await this.getText(`/activity/edit?activityId=${activityId}`);
+    requireOnlineIdentity(activityRows, editHtml, manifest);
     const sortChanged = Number(activityRow.sort) !== Number(normalizedActivitySort);
     const printTitleChanged = parseInputValue(editHtml, 'printTitle') !== effectivePrintTitle;
     if (sortChanged || printTitleChanged) {
@@ -431,16 +474,25 @@ export class PlatformPublisher {
     };
     this.saveManifest(manifestFile, manifest);
 
-    if (confirmOnline && online.status !== 'published') {
+    if (confirmOnline && !isPublishedRow(activityRow)) {
       this.log('活动和供养物复核通过，正在上架。');
       await this.postForm('/activity/updateState', { id: String(activityId), state: '01' }, '活动上架');
-      const listHtml = await this.getText('/activity/list/currency');
-      const publicDomain = parsePublicDomain(listHtml);
+    }
+    // A successful POST or cached status is not proof that this activity is live.
+    const finalListHtml = await this.getText('/activity/list/currency');
+    const finalEditHtml = await this.getText(`/activity/edit?activityId=${activityId}`);
+    const finalRow = requireOnlineIdentity(parseActivityRows(finalListHtml), finalEditHtml, manifest);
+    if (confirmOnline && !isPublishedRow(finalRow)) {
+      throw new Error('平台未确认本活动已上架，已保留草稿与编号；不能显示发布成功，请复核后续跑。');
+    }
+    online.verification = { checkedAt: new Date().toISOString(), activityId, published: isPublishedRow(finalRow), sourceUrl: manifest.source.url };
+    if (isPublishedRow(finalRow)) {
+      const publicDomain = parsePublicDomain(finalListHtml);
       online.activityUrl = publicDomain ? `${publicDomain}/activity?type=currency&activityId=${activityId}&submitType=activity` : null;
       online.status = 'published';
       online.publishedAt = new Date().toISOString();
       this.saveManifest(manifestFile, manifest);
-    }
+    } else { this.saveManifest(manifestFile, manifest); }
     this.updateInfoFile(folder, manifest);
     return { activityId, activityUrl: online.activityUrl, status: online.status, configuredOfferings: online.configuredOfferings };
   }
