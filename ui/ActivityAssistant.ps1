@@ -360,7 +360,7 @@ function Start-NodeAction([string]$Action, $Request) {
 }
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = '祈福活动发布助手 V1.3.11（活动绑定与发布核验版）'
+$form.Text = '祈福活动发布助手 V1.3.12（断点保存与续传修复版）'
 $form.StartPosition = 'CenterScreen'
 $form.Size = New-Object System.Drawing.Size(1130,1010)
 $form.MinimumSize = New-Object System.Drawing.Size(1000,900)
@@ -655,7 +655,7 @@ $processTimer.Add_Tick({
             $mainStatus.ForeColor = [System.Drawing.Color]::DarkGreen
         } else {
             Load-LastFolder
-            $mainStatus.Text = '操作未完成，请查看日志。已经成功的暂存文件不会写入活动归档目录。'
+            $mainStatus.Text = if ($script:activeAction -eq 'platform-publish') { '发布尚未完成，请查看日志。上传记录已按步骤保存；若为文件占用，恢复可写后可直接点击发布续跑。' } else { '操作未完成，请查看日志。已经成功的暂存文件不会写入活动归档目录。' }
             $mainStatus.ForeColor = [System.Drawing.Color]::DarkRed
         }
         $script:activeAction = $null

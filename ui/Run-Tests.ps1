@@ -3,7 +3,7 @@
 $appRoot = Split-Path -Parent $PSScriptRoot
 $runtime = Find-PrayerNodeRuntime
 if ($runtime.NodePath) { $env:NODE_PATH = $runtime.NodePath }
-foreach ($file in @('src\lib.mjs','src\collector.mjs','src\platform-publisher.mjs','src\runner.mjs')) {
+foreach ($file in @('src\lib.mjs','src\collector.mjs','src\publish-checkpoint.mjs','src\platform-publisher.mjs','src\runner.mjs')) {
     & $runtime.Node --check (Join-Path $appRoot $file)
     if ($LASTEXITCODE -ne 0) { throw "JavaScript 语法检查失败：$file" }
 }

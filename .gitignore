@@ -13,6 +13,8 @@ browser-profile/
 playwright-profile/
 activity-manifest.json
 platform-publish-state.json
+publish-checkpoints/
+.activity-manifest.json.*.tmp
 .env
 .env.*
 !.env.example

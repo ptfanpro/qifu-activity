@@ -6,7 +6,7 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const sharp = require('sharp');
 
-export const APP_VERSION = '1.3.11';
+export const APP_VERSION = '1.3.12';
 
 const pad2 = (value) => String(value).padStart(2, '0');
 
@@ -111,11 +111,29 @@ export function inferActivityDefaults({ title, publishTime, now = new Date(), im
   };
 }
 
-export function writeJsonAtomic(file, value) {
+export function writeJsonAtomic(file, value, { maxAttempts = 6, retryDelayMs = 100, onRetry = () => {} } = {}) {
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 20
+      || !Number.isFinite(retryDelayMs) || retryDelayMs < 0 || retryDelayMs > 1000) {
+    throw new Error('无效的文件保存重试设置。');
+  }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomUUID()}.tmp`);
-  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-  fs.renameSync(temp, file);
+  // Flush a complete new snapshot before replacing the previous one. Never
+  // unlink/truncate the destination to work around Windows sharing violations.
+  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', flush: true });
+  for (let attempt = 1; ; attempt += 1) {
+    try { fs.renameSync(temp, file); return; }
+    catch (cause) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(cause.code) || attempt >= maxAttempts) {
+        const error = new Error(`进度文件保存失败（${cause.code || 'IO_ERROR'}）；已保留原文件和完整临时记录。`, { cause });
+        error.code = cause.code;
+        error.tempFile = temp;
+        throw error;
+      }
+      onRetry({ code: cause.code, attempt, maxAttempts });
+      if (retryDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, retryDelayMs * attempt);
+    }
+  }
 }
 
 export function sha256Buffer(buffer) {

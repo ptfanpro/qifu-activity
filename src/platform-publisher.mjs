@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { sha256File, writeJsonAtomic } from './lib.mjs';
+import { sha256File } from './lib.mjs';
+import { PublishCheckpoint } from './publish-checkpoint.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -268,9 +269,8 @@ export class PlatformPublisher {
   saveManifest(file, manifest) {
     // 不替换 online 对象。publish() 会持有它的引用；替换对象会导致刚恢复的
     // platformActivityId、已配置供养物或 published 状态在下一次保存时丢失。
-    manifest.online ||= {};
-    manifest.online.updatedAt = new Date().toISOString();
-    writeJsonAtomic(file, manifest);
+    if (!this.checkpoint || this.checkpoint.manifestFile !== path.resolve(file)) throw new Error('发布断点尚未初始化。');
+    this.checkpoint.save(manifest);
   }
 
   async publish({ folder, expectedSourceUrl, stateRoot = this.stateRoot, showDate, startTime, endTime, appointTime, printTitle, feastDay = '', offerings = [], activityType = '', activitySort = '60', confirmOnline = true }) {
@@ -280,7 +280,9 @@ export class PlatformPublisher {
     if (!effectivePrintTitle) throw new Error('请在软件窗口中单独填写打印标题；不会自动使用文章标题。');
     validateActivitySource(folder, expectedSourceUrl, stateRoot);
     const checked = validatePublishInput(folder, { showDate, startTime, endTime, appointTime });
-    const { manifest, manifestFile } = checked;
+    const { manifestFile } = checked;
+    this.checkpoint = new PublishCheckpoint({ manifestFile, stateRoot, baseUrl: this.baseUrl, log: this.log });
+    const manifest = this.checkpoint.restore(checked.manifest);
     const normalizedActivitySort = String(activitySort).trim();
     if (!/^\d{1,4}$/.test(normalizedActivitySort) || Number(normalizedActivitySort) > 9999) {
       throw new Error('活动顺序必须是 0 至 9999 的整数。');

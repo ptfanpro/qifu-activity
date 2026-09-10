@@ -21,6 +21,7 @@ import { captureArticle, isPlatformActivityLink, selectPlatformActivityEntryExcl
 import { chooseExplicitActivityDate, extractExplicitSolarDates } from '../src/image-date-reader.mjs';
 import { ACTIVITY_TYPE_LABELS, buildExistingActivityEditForm, normalizePlatformName, parseActivityRows, parseConfiguredSupports, parseSupportCatalog, validatePublishInput } from '../src/platform-publisher.mjs';
 import { publishToPlatform, PlatformPublisher } from '../src/platform-publisher.mjs';
+import './checkpoint-tests.mjs';
 
 const require = createRequire(import.meta.url);
 const sharp = require('sharp');
@@ -28,7 +29,7 @@ const sharp = require('sharp');
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prayer-activity-test-'));
 try {
-  assert.equal(APP_VERSION, '1.3.11');
+  assert.equal(APP_VERSION, '1.3.12');
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/activity?type=currency&activityId=1097'), true);
   assert.equal(isPlatformActivityLink('http://stqifu.com/activity/1097'), true);
   assert.equal(isPlatformActivityLink('https://admin.stqifu.com/activity/list/currency'), true);
