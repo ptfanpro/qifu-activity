@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { sha256File } from './lib.mjs';
 import { PublishCheckpoint } from './publish-checkpoint.mjs';
+import { filterEntryImageTextPairs } from './entry-image-filter.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -34,6 +36,15 @@ const esc = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // 平台历史数据中存在肉眼不可见的软连字符（例如“供水\u00ad养净”）。
 // 只在名称比对时移除隐藏字符和空白，提交仍使用平台返回的供养物 ID。
+export function removeEntryImagesFromContent(content, urls) {
+  const excluded = new Set(urls.filter(Boolean));
+  return String(content).replace(/<img\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi, (tag) => {
+    const sources = [...tag.matchAll(/\s(?:src|data-src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)]
+      .map((match) => decodeHtml(match[1] ?? match[2] ?? match[3]));
+    return sources.some((url) => excluded.has(url)) ? '' : tag;
+  });
+}
+
 export function normalizePlatformName(value) {
   return decodeHtml(value)
     .normalize('NFKC')
@@ -187,12 +198,13 @@ function parsePublicDomain(html) {
 }
 
 export class PlatformPublisher {
-  constructor({ baseUrl = DEFAULT_BASE_URL, stateRoot, log = console.log, headless = false, loginTimeoutMs = 10 * 60 * 1000 } = {}) {
+  constructor({ baseUrl = DEFAULT_BASE_URL, stateRoot, log = console.log, headless = false, loginTimeoutMs = 10 * 60 * 1000, readEntryText } = {}) {
     this.baseUrl = String(baseUrl).replace(/\/$/, '');
     this.stateRoot = stateRoot;
     this.log = log;
     this.headless = headless;
     this.loginTimeoutMs = loginTimeoutMs;
+    this.readEntryText = readEntryText;
   }
 
   async open() {
@@ -306,6 +318,21 @@ export class PlatformPublisher {
     if (offeringsChanged && (manifest.online?.status === 'published' || isPublishedRow(existingRow))) {
       throw new Error('该活动已经上架，不能静默更换供养物；请先在平台下架并人工核对。');
     }
+    const bodySelection = await filterEntryImageTextPairs({
+      appRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+      items: manifest.assets.body, getImage: (asset) => fs.readFileSync(path.join(folder, asset.file)), readText: this.readEntryText,
+    });
+    const bodyAssets = bodySelection.includedItems;
+    if (!bodyAssets.length || bodySelection.excludedItems.some((asset) => asset.sha256 === manifest.assets.cover.sha256)) {
+      throw new Error('正文或封面使用了参与入口图，请重新核对素材包。');
+    }
+    // Preserve source assets and receipts for checkpoint identity. Only the
+    // effective platform content excludes entry images from old packages.
+    manifest.contentSelection = {
+      rule: 'entry-text-pair-v1', includedFiles: bodyAssets.map((asset) => asset.file),
+      excludedFiles: bodySelection.excludedItems.map((asset) => asset.file),
+    };
+    if (bodySelection.excludedItems.length) this.log(`发布内容已排除 ${bodySelection.excludedItems.length} 张参与入口图；旧素材和上传凭据保留用于核验。`);
     manifest.offerings = effectiveOfferings;
     if (ACTIVITY_TYPE_LABELS[activityType]) {
       manifest.activityType = activityType;
@@ -329,7 +356,7 @@ export class PlatformPublisher {
     const online = manifest.online;
 
     online.uploads ||= {};
-    const assets = [manifest.assets.cover, ...manifest.assets.body];
+    const assets = [manifest.assets.cover, ...bodyAssets];
     for (let index = 0; index < assets.length; index += 1) {
       const asset = assets[index];
       if (online.uploads[asset.sha256]?.url) continue;
@@ -359,7 +386,7 @@ export class PlatformPublisher {
     }
 
     if (!online.platformActivityId) {
-      const content = manifest.assets.body.map((asset) => `<p style="text-align:center"><img src="${imageUrl(asset)}" alt="${manifest.source.title}"></p>`).join('');
+      const content = bodyAssets.map((asset) => `<p style="text-align:center"><img src="${imageUrl(asset)}" alt="${manifest.source.title}"></p>`).join('');
       const hasTablet = manifest.offerings.some((name) => /(?:牌位|禄位|莲位)/.test(name));
       const form = {
         id: '', method: 'add', noticeShowTime: '', sort: normalizedActivitySort, code: '',
@@ -395,21 +422,30 @@ export class PlatformPublisher {
     requireOnlineIdentity(activityRows, editHtml, manifest);
     const sortChanged = Number(activityRow.sort) !== Number(normalizedActivitySort);
     const printTitleChanged = parseInputValue(editHtml, 'printTitle') !== effectivePrintTitle;
-    if (sortChanged || printTitleChanged) {
+    const excludedUrls = bodySelection.excludedItems.map((asset) => online.uploads?.[asset.sha256]?.url).filter(Boolean);
+    const existingContent = parseTextareaValue(editHtml, 'content');
+    const cleanedContent = removeEntryImagesFromContent(existingContent, excludedUrls);
+    const contentChanged = cleanedContent !== existingContent;
+    if (sortChanged || printTitleChanged || contentChanged) {
       const editForm = buildExistingActivityEditForm(editHtml, normalizedActivitySort);
       editForm.printTitle = effectivePrintTitle;
-      this.log('正在按当前确认的设置更新活动顺序/打印标题；文章标题及其他活动资料保持平台原值。');
-      await this.postForm('/activity/saveActivity/currency', editForm, '更新活动顺序/打印标题');
+      editForm.content = cleanedContent;
+      this.log(contentChanged ? '正在从同一活动详情移除已确认的参与入口图，并保存当前发布设置。' : '正在按当前确认的设置更新活动顺序/打印标题。');
+      await this.postForm('/activity/saveActivity/currency', editForm, '更新活动设置及入口图');
       const verifiedRow = parseActivityRows(await this.getText('/activity/list/currency')).find((row) => row.id === activityId);
       if (!verifiedRow || Number(verifiedRow.sort) !== Number(normalizedActivitySort)) {
         throw new Error(`活动顺序修改后复核失败：期望 ${normalizedActivitySort}，实际 ${verifiedRow?.sort || '未找到活动'}。`);
       }
       this.log(`活动顺序已修改并复核为 ${normalizedActivitySort}。`);
     }
-    const verifiedTitleHtml = (sortChanged || printTitleChanged)
+    const verifiedTitleHtml = (sortChanged || printTitleChanged || contentChanged)
       ? await this.getText(`/activity/edit?activityId=${activityId}`) : editHtml;
     if (parseInputValue(verifiedTitleHtml, 'printTitle') !== effectivePrintTitle) {
       throw new Error('打印标题保存后复核失败，已停止后续配置和上架；请核对平台后续跑。');
+    }
+    const verifiedContent = parseTextareaValue(verifiedTitleHtml, 'content');
+    if (removeEntryImagesFromContent(verifiedContent, excludedUrls) !== verifiedContent) {
+      throw new Error('平台仍包含参与入口图，正文复核失败，已停止后续上架。');
     }
     online.verifiedPrintTitle = effectivePrintTitle;
     this.saveManifest(manifestFile, manifest);
@@ -484,6 +520,10 @@ export class PlatformPublisher {
     const finalListHtml = await this.getText('/activity/list/currency');
     const finalEditHtml = await this.getText(`/activity/edit?activityId=${activityId}`);
     const finalRow = requireOnlineIdentity(parseActivityRows(finalListHtml), finalEditHtml, manifest);
+    const finalContent = parseTextareaValue(finalEditHtml, 'content');
+    if (removeEntryImagesFromContent(finalContent, excludedUrls) !== finalContent) {
+      throw new Error('最终复核发现活动详情仍有参与入口图，不能显示发布成功。');
+    }
     if (confirmOnline && !isPublishedRow(finalRow)) {
       throw new Error('平台未确认本活动已上架，已保留草稿与编号；不能显示发布成功，请复核后续跑。');
     }
@@ -503,6 +543,7 @@ export class PlatformPublisher {
     const infoFile = path.join(folder, '活动信息.txt');
     let text = fs.existsSync(infoFile) ? fs.readFileSync(infoFile, 'utf8').replace(/\r?\n平台活动：[\s\S]*$/m, '') : `活动标题：${manifest.source.title}`;
     text = `${text.trim()}\r\n平台活动：${manifest.online.status}\r\n打印标题：${manifest.printTitle}\r\n平台活动编号：${manifest.online.platformActivityId || '无'}\r\n活动链接：${manifest.online.activityUrl || '待获取'}\r\n`;
+    if (manifest.contentSelection) text += `有效正文图片：${manifest.contentSelection.includedFiles.join('、')}\r\n排除参与入口图：${manifest.contentSelection.excludedFiles.join('、') || '无'}\r\n`;
     fs.writeFileSync(infoFile, text, 'utf8');
   }
 

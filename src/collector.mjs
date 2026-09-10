@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { APP_VERSION, extensionFor, inferActivityDefaults, inspectImage, validateStageManifest, writeJsonAtomic } from './lib.mjs';
 import { recognizeExplicitActivityDate } from './image-date-reader.mjs';
+import { filterEntryImageTextPairs } from './entry-image-filter.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -219,7 +220,7 @@ async function waitForArticle(page, log) {
     if (extracted.title && bodyUrls.length) {
       log(waitingForLogin ? '检测到登录完成，已进入公众号正文。' : '该链接当前可直接访问，无需重复登录。');
       if (excludedActivityLinkImages.length) log(`已识别并跳过 ${excludedActivityLinkImages.length} 张指向祈福平台活动的公众号入口图；不会下载、编号或写入活动详情。`);
-      return { extracted, bodyUrls, excludedActivityLinkImages };
+      return { extracted, bodyItems: selection.includedItems, bodyUrls, excludedActivityLinkImages };
     }
     if (!waitingForLogin && Date.now() >= ordinaryPageDeadline) {
       throw new Error('当前页面不是可读取的公众号正文，也没有出现登录页。请检查文章或草稿预览地址是否完整。');
@@ -256,7 +257,7 @@ async function saveImage(context, page, url, baseName, stageDir) {
   return inspectImage(fullPath, { stageFile: file, sourceUrl: url, contentType });
 }
 
-export async function captureArticle({ url, stateRoot, log = console.log, headless = false }) {
+export async function captureArticle({ url, stateRoot, log = console.log, headless = false, readEntryText }) {
   const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   if (!/^https?:\/\//i.test(url)) throw new Error('请输入以 http:// 或 https:// 开头的公众号文章/预览地址。');
   fs.mkdirSync(stateRoot, { recursive: true });
@@ -295,8 +296,19 @@ export async function captureArticle({ url, stateRoot, log = console.log, headle
     log('正在打开公众号文章或草稿预览……');
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
     await sleep(800);
-    const { extracted, bodyUrls, excludedActivityLinkImages } = await waitForArticle(page, log);
-    const coverUrl = cleanUrl(extracted.coverUrl, page.url());
+    const article = await waitForArticle(page, log);
+    const { extracted } = article;
+    const textSelection = await filterEntryImageTextPairs({
+      appRoot, items: article.bodyItems,
+      getImage: async (item) => (await downloadBuffer(context, page, item.url)).buffer,
+      readText: readEntryText,
+    });
+    const bodyUrls = textSelection.includedItems.map((item) => item.url);
+    if (!bodyUrls.length) throw new Error('排除入口图后没有可用正文图片，请检查文章。');
+    const excludedActivityLinkImages = [...article.excludedActivityLinkImages, ...textSelection.excludedItems];
+    if (textSelection.excludedItems.length) log(`入口图文字核验已额外排除 ${textSelection.excludedItems.length} 张“点击下方图片/点击参与”图片，不会写入素材包或上传平台。`);
+    let coverUrl = cleanUrl(extracted.coverUrl, page.url());
+    if (excludedActivityLinkImages.some((item) => item.url === coverUrl)) coverUrl = null;
     log(`已读取标题；正文图片 ${bodyUrls.length} 张，开始下载并校验。`);
 
     const body = [];

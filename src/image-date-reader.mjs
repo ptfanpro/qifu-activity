@@ -39,7 +39,7 @@ function powershellPath() {
   return path.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 }
 
-function runWindowsOcr(appRoot, files) {
+export function runWindowsOcr(appRoot, files) {
   if (process.platform !== 'win32' || files.length === 0) return [];
   const script = path.join(appRoot, 'ui', 'Read-WindowsOcr.ps1');
   if (!fs.existsSync(script)) return [];

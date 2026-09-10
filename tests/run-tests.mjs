@@ -20,8 +20,9 @@ import {
 import { captureArticle, isPlatformActivityLink, selectPlatformActivityEntryExclusions } from '../src/collector.mjs';
 import { chooseExplicitActivityDate, extractExplicitSolarDates } from '../src/image-date-reader.mjs';
 import { ACTIVITY_TYPE_LABELS, buildExistingActivityEditForm, normalizePlatformName, parseActivityRows, parseConfiguredSupports, parseSupportCatalog, validatePublishInput } from '../src/platform-publisher.mjs';
-import { publishToPlatform, PlatformPublisher } from '../src/platform-publisher.mjs';
+import { publishToPlatform, PlatformPublisher, removeEntryImagesFromContent } from '../src/platform-publisher.mjs';
 import './checkpoint-tests.mjs';
+import './entry-image-tests.mjs';
 
 const require = createRequire(import.meta.url);
 const sharp = require('sharp');
@@ -29,7 +30,7 @@ const sharp = require('sharp');
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prayer-activity-test-'));
 try {
-  assert.equal(APP_VERSION, '1.3.12');
+  assert.equal(APP_VERSION, '1.3.13');
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/activity?type=currency&activityId=1097'), true);
   assert.equal(isPlatformActivityLink('http://stqifu.com/activity/1097'), true);
   assert.equal(isPlatformActivityLink('https://admin.stqifu.com/activity/list/currency'), true);
@@ -99,23 +100,25 @@ try {
     if (request.url === '/prompt.jpg') { response.writeHead(200, { 'Content-Type': 'image/jpeg' }); response.end(fixturePrompt); return; }
     if (request.url === '/body.gif') { response.writeHead(200, { 'Content-Type': 'image/gif' }); response.end(fixtureGif); return; }
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    response.end(`<!doctype html><html><head><title>后备标题</title><meta property="og:title" content="公众号测试活动"><meta property="og:description" content="测试摘要"><meta property="og:image" content="/cover.jpg"></head><body><h1 id="activity-name">公众号测试活动</h1><span id="publish_time">2026-08-21</span><div id="js_content"><img data-src="/body.jpg"><a href="https://www.stqifu.com/activity?activityId=1097"><img data-src="/body.jpg"></a><img data-src="/body.gif"><a data-link="https://stqifu.com/activity?activityId=1098"><img data-src="/body.gif"></a><img data-src="/prompt.jpg" data-ratio="0.147222"><a href="https://mp.weixin.qq.com/mp/redirect?url=https%3A%2F%2Fwww.stqifu.com%2Factivity%3FactivityId%3D1099"><span class="js_jump_icon h5_image_link"><img data-src="/body.jpg"></span></a></div></body></html>`);
+    response.end(`<!doctype html><html><head><title>后备标题</title><meta property="og:title" content="公众号测试活动"><meta property="og:description" content="测试摘要"><meta property="og:image" content="/cover.jpg"></head><body><h1 id="activity-name">公众号测试活动</h1><span id="publish_time">2026-08-21</span><div id="js_content"><img data-src="/body.jpg"><a href="https://www.stqifu.com/activity?activityId=1097"><img data-src="/body.jpg"></a><img data-src="/body.gif"><a data-link="https://stqifu.com/activity?activityId=1098"><img data-src="/body.gif"></a><img data-src="/prompt.jpg" data-ratio="0.147222"><a href="https://mp.weixin.qq.com/mp/redirect?url=https%3A%2F%2Fwww.stqifu.com%2Factivity%3FactivityId%3D1099"><span class="js_jump_icon h5_image_link"><img data-src="/body.jpg"></span></a><img data-src="/prompt.jpg" data-ratio="0.147"><img data-src="/cover.jpg" data-ratio="0.366"></div></body></html>`);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
     const address = server.address();
     const captureLogs = [];
-    const captured = await captureArticle({ url: `http://127.0.0.1:${address.port}/article`, stateRoot: path.join(temp, 'capture-state'), headless: true, log: (line) => captureLogs.push(line) });
+    const captured = await captureArticle({ url: `http://127.0.0.1:${address.port}/article`, stateRoot: path.join(temp, 'capture-state'), headless: true, log: (line) => captureLogs.push(line),
+      readEntryText: (_appRoot, files) => files.map((file, index) => ({ path: file, text: index === 0 ? '点击下方图片链接参与供灯' : '点击参与' })),
+    });
     assert.equal(captured.manifest.source.title, '公众号测试活动');
     assert.equal(captured.manifest.source.summary, '测试摘要');
     assert.equal(captured.manifest.source.publishTime, '2026-08-21');
     assert.equal(captured.manifest.assets.body.length, 2);
-    assert.equal(captured.manifest.source.exclusions.platformActivityLinkedImages.length, 4);
+    assert.equal(captured.manifest.source.exclusions.platformActivityLinkedImages.length, 6);
     assert.deepEqual(captured.manifest.source.exclusions.platformActivityLinkedImages.slice(-2).map((item) => item.reason), [
-      'platform-activity-entry-prompt',
-      'platform-activity-linked-image',
+      'activity-entry-text-pair',
+      'activity-entry-text-pair',
     ]);
-    assert.match(captureLogs.join('\n'), /跳过 4 张/);
+    assert.match(captureLogs.join('\n'), /文字核验.*2 张/);
     assert.equal(captured.manifest.assets.body[1].format, 'gif');
     assert.equal(captured.manifest.checks.complete, true);
   } finally {
@@ -254,6 +257,7 @@ try {
       if (params.get('method') === 'edit') { platform.editCalls += 1; platform.activitySort = params.get('sort'); }
       else { platform.created = true; platform.createCalls += 1; platform.createParams = params; platform.activitySort = params.get('sort'); }
       if (!platform.ignorePrintTitleEdit) platform.printTitle = params.get('printTitle');
+      if (!platform.ignoreContentEdit) platform.content = params.get('content');
       sendJson({ result: { state: 1 } }); return;
     }
     if (requestUrl.pathname === '/activity/list/currency') {
@@ -261,7 +265,7 @@ try {
       sendHtml(`<html><body><table>${row}${platform.identityFault === 'duplicate' ? row : ''}</table><script>var url = 'https://h5.fixture'+"/activity?type=currency";</script></body></html>`); return;
     }
     if (requestUrl.pathname === '/activity/edit') {
-      sendHtml(`<form><input id="id" value="901"><input id="noticeShowTime" value=""><input id="code" value=""><input id="typeLabel" value="圣堂祈福"><input id="name" value="${result.manifest.source.title}"><input id="shortTitle" value="${result.manifest.source.title}"><input id="printTitle" value="${htmlAttribute(platform.printTitle)}"><textarea id="remark">${result.manifest.source.summary}</textarea><select id="templeId"><option value="8">圣堂</option></select><input id="bannerPic" value="${platform.uploads[0] || ''}"><input id="showTime" value="2026-08-23"><input id="feastDay" value="测试节日"><input id="startTime" value="2026-08-21 00:00:00"><input id="endTime" value="2026-08-23 10:00:00"><select id="timeType"><option value="appoint">指定</option></select><textarea id="appointTime">2026-08-23</textarea><input type="checkbox" id="isLockBlessingPray" value="01"><input id="blessingPray" value=""><input type="checkbox" id="isLockBlessingContent" value="01"><input id="blessingContent" value=""><input type="checkbox" id="paiweiSet" value="01" checked><input id="paiweiStartTime" value="2026-08-23 00:00:00"><textarea id="content"><p>详情</p></textarea></form>`); return;
+      sendHtml(`<form><input id="id" value="901"><input id="noticeShowTime" value=""><input id="code" value=""><input id="typeLabel" value="圣堂祈福"><input id="name" value="${result.manifest.source.title}"><input id="shortTitle" value="${result.manifest.source.title}"><input id="printTitle" value="${htmlAttribute(platform.printTitle)}"><textarea id="remark">${result.manifest.source.summary}</textarea><select id="templeId"><option value="8">圣堂</option></select><input id="bannerPic" value="${platform.uploads[0] || ''}"><input id="showTime" value="2026-08-23"><input id="feastDay" value="测试节日"><input id="startTime" value="2026-08-21 00:00:00"><input id="endTime" value="2026-08-23 10:00:00"><select id="timeType"><option value="appoint">指定</option></select><textarea id="appointTime">2026-08-23</textarea><input type="checkbox" id="isLockBlessingPray" value="01"><input id="blessingPray" value=""><input type="checkbox" id="isLockBlessingContent" value="01"><input id="blessingContent" value=""><input type="checkbox" id="paiweiSet" value="01" checked><input id="paiweiStartTime" value="2026-08-23 00:00:00"><textarea id="content">${htmlAttribute(platform.content || '<p>详情</p>')}</textarea></form>`); return;
     }
     if (requestUrl.pathname === '/activity/support/add') { sendHtml('<input id="ruleTypeId" value="7001">'); return; }
     if (requestUrl.pathname === '/activity/support/edit') {
@@ -394,6 +398,43 @@ try {
     platform.ignorePrintTitleEdit=true;
     await assert.rejects(publishToPlatform({...publishOptions,printTitle:'平台没有保存的新标题'}),/打印标题.*复核失败/);
     assert.equal(platform.publishCalls,publishesBeforeFailure,'do not publish after a failed print-title readback');
+
+    // Old packages must also be filtered at publication. Recover the same
+    // already-published activity, preserving manual HTML and all upload IDs.
+    platform.ignorePrintTitleEdit = false;
+    const legacyFolder = path.join(activityRoot, 'legacy-entry-package');
+    fs.mkdirSync(legacyFolder);
+    for (const asset of [publishedManifest.assets.cover, ...publishedManifest.assets.body]) {
+      fs.copyFileSync(path.join(result.folder, asset.file), path.join(legacyFolder, asset.file));
+    }
+    await sharp({ create: { width: 1080, height: 159, channels: 3, background: '#eeeeee' } }).png().toFile(path.join(legacyFolder, 'prompt.png'));
+    await sharp({ create: { width: 1080, height: 395, channels: 3, background: '#aaaaaa' } }).webp().toFile(path.join(legacyFolder, 'entry.webp'));
+    const promptAsset = { file: 'prompt.png', width: 1080, height: 159, sha256: sha256File(path.join(legacyFolder, 'prompt.png')) };
+    const entryAsset = { file: 'entry.webp', width: 1080, height: 395, sha256: sha256File(path.join(legacyFolder, 'entry.webp')) };
+    const legacyManifest = structuredClone(publishedManifest);
+    legacyManifest.assets.body.splice(1, 0, promptAsset, entryAsset);
+    legacyManifest.online.uploads[promptAsset.sha256] = { file: promptAsset.file, url: 'https://img.fixture/old-prompt.jpg' };
+    legacyManifest.online.uploads[entryAsset.sha256] = { file: entryAsset.file, url: 'https://img.fixture/old-entry.webp' };
+    writeJsonAtomic(path.join(legacyFolder, 'activity-manifest.json'), legacyManifest);
+    const originalContent = `<p>人工保留的说明</p><img src="${platform.uploads[1]}"><p><img src="https://img.fixture/old-prompt.jpg"></p><img src='https://img.fixture/old-entry.webp'><aside>人工附加内容</aside>`;
+    platform.content = originalContent;
+    const legacyOptions = { ...publishOptions, folder: legacyFolder, printTitle: platform.printTitle,
+      readEntryText: (_appRoot, files) => files.map((file, index) => ({ path: file, text: index === 0 ? '点击下方图片链接参与供灯' : '点击参与' })),
+    };
+    const beforeCleanup = [platform.uploads.length, platform.createCalls, platform.publishCalls];
+    await publishToPlatform(legacyOptions);
+    assert.equal(platform.content, removeEntryImagesFromContent(originalContent, ['https://img.fixture/old-prompt.jpg', 'https://img.fixture/old-entry.webp']));
+    assert.deepEqual([platform.uploads.length, platform.createCalls, platform.publishCalls], beforeCleanup);
+    const cleaned = JSON.parse(fs.readFileSync(path.join(legacyFolder, 'activity-manifest.json'), 'utf8'));
+    assert.deepEqual(cleaned.contentSelection.excludedFiles, ['prompt.png', 'entry.webp']);
+    assert.equal(cleaned.assets.body.length, 4, 'source identity remains stable for checkpoint recovery');
+    const editsAfterCleanup = platform.editCalls;
+    await publishToPlatform(legacyOptions);
+    assert.equal(platform.editCalls, editsAfterCleanup, 'repeated cleanup does not rewrite the activity');
+    platform.content = originalContent;
+    platform.ignoreContentEdit = true;
+    await assert.rejects(publishToPlatform(legacyOptions), /正文复核失败/);
+    assert.equal(platform.publishCalls, beforeCleanup[2], 'failed content readback cannot trigger publishing');
   } finally {
     await new Promise((resolve) => fixtureServer.close(resolve));
   }

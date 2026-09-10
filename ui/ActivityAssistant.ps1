@@ -360,7 +360,7 @@ function Start-NodeAction([string]$Action, $Request) {
 }
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = '祈福活动发布助手 V1.3.12（断点保存与续传修复版）'
+$form.Text = '祈福活动发布助手 V1.3.13（参与入口图过滤修复版）'
 $form.StartPosition = 'CenterScreen'
 $form.Size = New-Object System.Drawing.Size(1130,1010)
 $form.MinimumSize = New-Object System.Drawing.Size(1000,900)
@@ -759,6 +759,7 @@ $publishButton.Add_Click({
     $offerings = $currentOfferings -join '、'
     $offeringNotice = if ($offeringsChanged) { "`r`n注意：素材包中的旧供养物清单将更新为当前界面清单。" } else { '' }
     $message = "将把以下活动发布到祈福平台：`r`n`r`n标题：$($manifest.source.title)`r`n打印标题：$($printTitleBox.Text.Trim())`r`n活动顺序：$([int]$sortBox.Value)（越大越靠前）`r`n活动/展示日期：$($showDateBox.Text)`r`n活动期间：$($startTimeBox.Text) 至 $($endTimeBox.Text)`r`n展示节日：$($feastDayBox.Text)`r`n祈福日期：$($appointTimeBox.Text)`r`n牌位起始日期：$($showDateBox.Text) 00:00:00`r`n供养物显示顺序（从前到后）：$offerings$offeringNotice`r`n`r`n程序会创建草稿、按上述顺序配置供养物、复核后上架。中断后可续跑，是否继续？"
+    $message += "`r`n`r`n自动排除点击下方图片 / 点击参与入口图；若活动已存在，会清理同一活动详情中的对应图片并复核。"
     if ([System.Windows.Forms.MessageBox]::Show($message,'确认发布到祈福平台',[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Warning) -ne [System.Windows.Forms.DialogResult]::Yes) { return }
     Save-Settings
     Start-NodeAction 'platform-publish' ([ordered]@{

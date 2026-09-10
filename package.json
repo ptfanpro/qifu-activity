@@ -1,6 +1,6 @@
 {
   "name": "prayer-activity-material-assistant",
-  "version": "1.3.12",
+  "version": "1.3.13",
   "private": true,
   "type": "module",
   "description": "公众号活动素材抓取、编号、归档以及祈福平台断点发布",
