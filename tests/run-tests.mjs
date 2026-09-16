@@ -30,7 +30,7 @@ const sharp = require('sharp');
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prayer-activity-test-'));
 try {
-  assert.equal(APP_VERSION, '1.3.14');
+  assert.equal(APP_VERSION, '1.3.15');
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/activity?type=currency&activityId=1097'), true);
   assert.equal(isPlatformActivityLink('http://stqifu.com/activity/1097'), true);
   assert.equal(isPlatformActivityLink('https://admin.stqifu.com/activity/list/currency'), true);

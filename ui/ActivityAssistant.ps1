@@ -229,6 +229,7 @@ function Set-Running([bool]$Value) {
     $printTitleBox.Enabled = (-not $Value) -and [bool]$script:lastFolder
     $inferScheduleButton.Enabled = -not $Value
     $publishButton.Enabled = (-not $Value) -and (Test-CurrentActivityBinding)
+    Update-ActivityLinkButton
 }
 
 function Test-CurrentActivityBinding {
@@ -244,6 +245,23 @@ function Test-CurrentActivityBinding {
     } catch { return $false }
 }
 
+function Get-CurrentActivityUrl {
+    if (-not (Test-CurrentActivityBinding)) { return '' }
+    try {
+        $manifest = Read-JsonFile (Join-Path $script:lastFolder 'activity-manifest.json')
+        $value = [string]$manifest.online.activityUrl
+        $parsed = $null
+        if ([string]::IsNullOrWhiteSpace($value) -or -not [Uri]::TryCreate($value,[UriKind]::Absolute,[ref]$parsed)) { return '' }
+        if ($parsed.Scheme -notin @('http','https')) { return '' }
+        return $parsed.AbsoluteUri
+    } catch { return '' }
+}
+
+function Update-ActivityLinkButton {
+    if ($null -eq $copyActivityLinkButton) { return }
+    $copyActivityLinkButton.Enabled = (-not $script:running) -and -not [string]::IsNullOrWhiteSpace((Get-CurrentActivityUrl))
+}
+
 function Clear-ActivityBinding([string]$Message) {
     $script:lastFolder = $null
     $openButton.Enabled = $false
@@ -251,6 +269,7 @@ function Clear-ActivityBinding([string]$Message) {
     $publishButton.Text = '发布到祈福平台'
     $printTitleBox.Text = ''
     $printTitleBox.Enabled = $false
+    $copyActivityLinkButton.Enabled = $false
     $platformStatus.Text = $Message
     $platformStatus.ForeColor = [System.Drawing.Color]::DarkOrange
 }
@@ -343,7 +362,7 @@ function Load-LastFolder {
     } else {
         Clear-ActivityBinding '尚未生成有效的活动素材包；请先读取文章并生成素材包。'
     }
-    } finally { $script:loadingContext = $false }
+    } finally { $script:loadingContext = $false; Update-ActivityLinkButton }
 }
 
 function Start-NodeAction([string]$Action, $Request) {
@@ -387,7 +406,7 @@ function Start-NodeAction([string]$Action, $Request) {
 }
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = '祈福活动发布助手 V1.3.14（活动日期识别与校验修复版）'
+$form.Text = '祈福活动发布助手 V1.3.15（活动链接复制版）'
 $form.StartPosition = 'CenterScreen'
 $form.Size = New-Object System.Drawing.Size(1130,1010)
 $form.MinimumSize = New-Object System.Drawing.Size(1000,900)
@@ -616,6 +635,13 @@ $openPlatformButton.Location = New-Object System.Drawing.Point(850,73)
 $openPlatformButton.Size = New-Object System.Drawing.Size(180,45)
 $platformGroup.Controls.Add($openPlatformButton)
 
+$copyActivityLinkButton = New-Object System.Windows.Forms.Button
+$copyActivityLinkButton.Text = '复制活动链接'
+$copyActivityLinkButton.Location = New-Object System.Drawing.Point(850,120)
+$copyActivityLinkButton.Size = New-Object System.Drawing.Size(180,38)
+$copyActivityLinkButton.Enabled = $false
+$platformGroup.Controls.Add($copyActivityLinkButton)
+
 $printTitleLabel = New-Object System.Windows.Forms.Label
 $printTitleLabel.Text = '打印标题'
 $printTitleLabel.Location = New-Object System.Drawing.Point(18,127)
@@ -806,6 +832,21 @@ $publishButton.Add_Click({
 })
 
 $openPlatformButton.Add_Click({ Start-Process 'http://admin.stqifu.com/activity/list/currency' })
+$copyActivityLinkButton.Add_Click({
+    $activityUrl = Get-CurrentActivityUrl
+    if ([string]::IsNullOrWhiteSpace($activityUrl)) {
+        Update-ActivityLinkButton
+        [System.Windows.Forms.MessageBox]::Show('当前活动还没有可复制的平台链接。请先完成发布和线上复核。','活动链接尚未生成') | Out-Null
+        return
+    }
+    try {
+        [System.Windows.Forms.Clipboard]::SetText($activityUrl)
+        $platformStatus.Text = "活动链接已复制：$activityUrl"
+        $platformStatus.ForeColor = [System.Drawing.Color]::DarkGreen
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show(('复制活动链接失败：' + $_.Exception.Message),'剪贴板不可用') | Out-Null
+    }
+})
 
 $form.Add_FormClosing({
     if ($script:activeProcess -and -not $script:activeProcess.HasExited) {
