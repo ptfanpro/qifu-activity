@@ -27,6 +27,9 @@ try {
     if (($smokeOutput -join "`n") -notmatch 'ACTIVITY_BINDING_UI_OK\|capture\|restart\|cached\|url-edit\|invalid-stage\|root\|same-source') {
         throw '文章与素材包绑定、缓存状态回归失败。'
     }
+    if (($smokeOutput -join "`n") -notmatch 'SCHEDULE_UI_OK\|utf8-json\|weak-ocr\|expired-blocked\|future-accepted') {
+        throw '活动日期识别、UTF-8 建议解析或过期日期拦截回归失败。'
+    }
     if (($smokeOutput -join "`n") -notmatch 'UI_SMOKE_OK\|.*type=3\|offerings=6\|sort=60') {
         throw "清明节预设界面自检失败：$($smokeOutput -join ' | ')"
     }

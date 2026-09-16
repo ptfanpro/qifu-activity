@@ -132,6 +132,9 @@ function Get-ScheduleSuggestion([string]$Title,[string]$PublishTime,$ImageDateEv
         $info.CreateNoWindow = $true
         $info.RedirectStandardOutput = $true
         $info.RedirectStandardError = $true
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        $info.StandardOutputEncoding = $utf8
+        $info.StandardErrorEncoding = $utf8
         if ($runtime.NodePath) { $info.EnvironmentVariables['NODE_PATH'] = $runtime.NodePath }
         $process = [System.Diagnostics.Process]::Start($info)
         $stdout = $process.StandardOutput.ReadToEnd()
@@ -141,6 +144,9 @@ function Get-ScheduleSuggestion([string]$Title,[string]$PublishTime,$ImageDateEv
         $line = @($stdout -split "`r?`n" | Where-Object { $_ -like 'RESULT_JSON:*' }) | Select-Object -Last 1
         if (-not $line) { return $null }
         return ($line.Substring(12) | ConvertFrom-Json).suggestion
+    } catch {
+        try { Append-Log ("自动提取活动日期失败：" + $_.Exception.Message) } catch {}
+        return $null
     } finally {
         Remove-Item -LiteralPath $suggestionRequest -Force -ErrorAction SilentlyContinue
     }
@@ -165,6 +171,27 @@ function Sync-PlatformDatesFromEventDate {
     $startTimeBox.Text = (Get-Date).ToString('yyyy-MM-dd 00:00:00')
     $endTimeBox.Text = $eventDate + ' 10:00:00'
     $appointTimeBox.Text = $eventDate
+    return $true
+}
+
+function Test-PlatformScheduleOrder([bool]$ShowMessage = $true) {
+    $culture = [System.Globalization.CultureInfo]::InvariantCulture
+    try {
+        $start = [datetime]::ParseExact($startTimeBox.Text.Trim(),'yyyy-MM-dd HH:mm:ss',$culture)
+        $end = [datetime]::ParseExact($endTimeBox.Text.Trim(),'yyyy-MM-dd HH:mm:ss',$culture)
+    } catch {
+        if ($ShowMessage) {
+            [System.Windows.Forms.MessageBox]::Show('开始时间和结束时间格式必须为 YYYY-MM-DD HH:mm:ss。','活动时间错误') | Out-Null
+        }
+        return $false
+    }
+    if ($end -le $start) {
+        if ($ShowMessage) {
+            $message = "识别出的活动日期 $($showDateBox.Text.Trim()) 已早于或等于发布开始日期 $($start.ToString('yyyy-MM-dd'))，不能发布。`r`n`r`n请点击【自动提取活动日期/节日】重新识别；若图片日期识别错误，请手动填写正确的活动日期。程序尚未连接或修改祈福平台。"
+            [System.Windows.Forms.MessageBox]::Show($message,'活动日期已过期') | Out-Null
+        }
+        return $false
+    }
     return $true
 }
 
@@ -360,7 +387,7 @@ function Start-NodeAction([string]$Action, $Request) {
 }
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = '祈福活动发布助手 V1.3.13（参与入口图过滤修复版）'
+$form.Text = '祈福活动发布助手 V1.3.14（活动日期识别与校验修复版）'
 $form.StartPosition = 'CenterScreen'
 $form.Size = New-Object System.Drawing.Size(1130,1010)
 $form.MinimumSize = New-Object System.Drawing.Size(1000,900)
@@ -743,6 +770,7 @@ $publishButton.Add_Click({
             return
         }
     }
+    if (-not (Test-PlatformScheduleOrder)) { return }
     $manifest = Read-JsonFile (Join-Path $script:lastFolder 'activity-manifest.json')
     if ([string]::IsNullOrWhiteSpace($printTitleBox.Text)) {
         [System.Windows.Forms.MessageBox]::Show('请单独填写打印标题，不会自动使用文章标题。','缺少打印标题') | Out-Null
@@ -817,6 +845,7 @@ Load-LastFolder
 if ($env:ACTIVITY_UI_SMOKE_TEST -eq '1') {
     . (Join-Path $appRoot 'tests\print-title-ui-tests.ps1')
     . (Join-Path $appRoot 'tests\activity-binding-ui-tests.ps1')
+    . (Join-Path $appRoot 'tests\schedule-ui-tests.ps1')
     Write-Output "UI_SMOKE_OK|root=$($rootBox.Text)|type=$($typeBox.SelectedIndex)|offerings=$(@($offeringsBox.Lines).Count)|sort=$([int]$sortBox.Value)"
     $form.Dispose()
     Exit-PrayerSingleInstance $instance

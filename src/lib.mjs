@@ -6,7 +6,7 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const sharp = require('sharp');
 
-export const APP_VERSION = '1.3.13';
+export const APP_VERSION = '1.3.14';
 
 const pad2 = (value) => String(value).padStart(2, '0');
 
@@ -93,7 +93,13 @@ export function inferFestivalName(title) {
 export function inferActivityDefaults({ title, publishTime, now = new Date(), imageDateEvidence = null } = {}) {
   const startDate = dateKeyInBeijing(now);
   const publishedDate = parseDateKey(publishTime) || startDate;
-  const imageDate = imageDateEvidence?.status === 'recognized' ? parseDateKey(imageDateEvidence.eventDate) : null;
+  const evidenceText = String(imageDateEvidence?.matchedText || '')
+    .replace(/[０-９]/g, (digit) => String(digit.charCodeAt(0) - 0xfee0))
+    .replace(/\s+/g, '');
+  const completeImageDate = /^20\d{2}年\d{1,2}月\d{1,2}日$/.test(evidenceText)
+    || /^20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(evidenceText);
+  const imageDate = imageDateEvidence?.status === 'recognized' && completeImageDate
+    ? parseDateKey(imageDateEvidence.eventDate) : null;
   const solar = imageDate ? null : solarDateFromTitle(title, publishedDate);
   const lunar = imageDate || solar ? null : lunarDateFromTitle(title);
   const eventDate = imageDate || solar || (lunar ? nextMatchingLunarDate(lunar, publishedDate) : null);

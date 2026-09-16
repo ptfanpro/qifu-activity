@@ -30,7 +30,7 @@ const sharp = require('sharp');
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'prayer-activity-test-'));
 try {
-  assert.equal(APP_VERSION, '1.3.13');
+  assert.equal(APP_VERSION, '1.3.14');
   assert.equal(isPlatformActivityLink('https://www.stqifu.com/activity?type=currency&activityId=1097'), true);
   assert.equal(isPlatformActivityLink('http://stqifu.com/activity/1097'), true);
   assert.equal(isPlatformActivityLink('https://admin.stqifu.com/activity/list/currency'), true);
@@ -68,10 +68,29 @@ try {
   assert.deepEqual(extractExplicitSolarDates('龙树菩萨圣诞日 2026 年 9 月 5 日 星期六'), [
     { eventDate: '2026-09-05', matchedText: '2026年9月5日' },
   ]);
+  assert.deepEqual(extractExplicitSolarDates('活动说明 2026 年 9 月 2 期'), [],
+    'an OCR fragment without 日 must not become a confident activity date');
   const imageDateEvidence = chooseExplicitActivityDate([
     { text: '黄帝纪元4723年 龙树菩萨圣诞日 2026 年 9 月 5 日 星期六', sourceFile: 'body-001.png', order: 0 },
   ]);
   assert.equal(imageDateEvidence.eventDate, '2026-09-05');
+  assert.deepEqual(inferActivityDefaults({
+    title: '【丙午年·八月十五】中秋节，恭迎月光菩萨圣诞！',
+    publishTime: '2026年9月16日 10:30',
+    now: new Date('2026-09-16T10:30:00+08:00'),
+    imageDateEvidence: {
+      status: 'recognized', eventDate: '2026-09-02', sourceFile: 'body-001.jpg',
+      matchedText: '2026年9月2', candidates: [{ eventDate: '2026-09-02', matchedText: '2026年9月2' }],
+    },
+  }), {
+    eventDate: '2026-09-25', eventDateSource: 'title-lunar-date', eventDateText: '八月十五',
+    imageDateEvidence: {
+      status: 'recognized', eventDate: '2026-09-02', sourceFile: 'body-001.jpg',
+      matchedText: '2026年9月2', candidates: [{ eventDate: '2026-09-02', matchedText: '2026年9月2' }],
+    },
+    showDate: '2026-09-25', startTime: '2026-09-16 00:00:00', endTime: '2026-09-25 10:00:00',
+    appointTime: '2026-09-25', paiweiStartTime: '2026-09-25 00:00:00', feastDay: '中秋节',
+  });
   assert.deepEqual(inferActivityDefaults({
     title: '【丙午年七月十四】恭迎龙树菩萨圣诞!',
     publishTime: '2026年8月21日 13:25',

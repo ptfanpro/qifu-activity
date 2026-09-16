@@ -20,7 +20,10 @@ export function extractExplicitSolarDates(value) {
   const text = String(value || '').replace(/[０-９]/g, (digit) => String(digit.charCodeAt(0) - 0xfee0));
   const results = [];
   const patterns = [
-    /(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/g,
+    // OCR often leaves unrelated counters next to a year and month. Requiring
+    // the final 日 keeps fragments such as “2026年9月2…” from becoming a
+    // confident activity date.
+    /(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g,
     /(20\d{2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})/g,
   ];
   for (const pattern of patterns) {
